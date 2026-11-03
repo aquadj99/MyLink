@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import { MyLinkProfileData, LinkItem } from "@/types/link";
 import { THEMES } from "@/types/theme";
 import { X, Plus, Trash2, Eye, EyeOff, Sparkles, Check } from "lucide-react";
@@ -44,6 +44,17 @@ export function QuickEditModal({
   const [avatarUrl, setAvatarUrl] = useState(data.profile.avatarUrl);
   const [themeId, setThemeId] = useState(data.profile.themeId);
   const [links, setLinks] = useState<LinkItem[]>(data.links);
+
+  useEffect(() => {
+    if (isOpen) {
+      setDisplayName(data.profile.displayName);
+      setHandle(data.profile.handle);
+      setBio(data.profile.bio);
+      setAvatarUrl(data.profile.avatarUrl);
+      setThemeId(data.profile.themeId);
+      setLinks(data.links);
+    }
+  }, [isOpen, data]);
 
   // 신규 링크 추가용 상태
   const [newTitle, setNewTitle] = useState("");

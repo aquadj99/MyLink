@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { MyLinkProfileData } from "@/types/link";
+import { MyLinkProfileData, LinkItem } from "@/types/link";
 import { THEMES, getTheme, ThemeConfig } from "@/types/theme";
 import {
   getMyLinkData,
@@ -13,6 +13,7 @@ import { SocialIconsBar } from "@/components/SocialIconsBar";
 import { LinkCard } from "@/components/LinkCard";
 import { ThemeSwitcher } from "@/components/ThemeSwitcher";
 import { QuickEditModal } from "@/components/QuickEditModal";
+import { AddLinkDialog } from "@/components/AddLinkDialog";
 import {
   RotateCcw,
   Share2,
@@ -20,12 +21,14 @@ import {
   Check,
   Sparkles,
   ExternalLink,
+  Plus,
 } from "lucide-react";
 
 export default function MyLinkPage() {
   const [data, setData] = useState<MyLinkProfileData | null>(null);
   const [currentThemeId, setCurrentThemeId] = useState<string>("apple-modern");
   const [isEditModalOpen, setIsEditModalOpen] = useState<boolean>(false);
+  const [isAddLinkDialogOpen, setIsAddLinkDialogOpen] = useState<boolean>(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   // 로컬스토리지 데이터 로드 및 초기 시딩
@@ -65,6 +68,24 @@ export default function MyLinkPage() {
       saveMyLinkData(updated);
       showToast(`'${THEMES[themeId]?.name || themeId}' 테마가 적용되었습니다.`);
     }
+  };
+
+  // 신규 링크 추가 핸들러
+  const handleAddNewLink = (newLinkData: Omit<LinkItem, "id">) => {
+    if (!data) return;
+    const newLink: LinkItem = {
+      ...newLinkData,
+      id: `link-${Date.now()}`,
+    };
+
+    const updatedData: MyLinkProfileData = {
+      ...data,
+      links: [newLink, ...(data.links || [])],
+    };
+
+    setData(updatedData);
+    saveMyLinkData(updatedData);
+    showToast(`'${newLink.title}' 링크가 성공적으로 추가되었습니다.`);
   };
 
   // 빠른 수정 저장 핸들러
@@ -135,13 +156,24 @@ export default function MyLinkPage() {
             </span>
           </div>
 
-          {/* 우측 컨트롤 도구들 (테마 전환기, 빠른 편집, 공유, 리셋) */}
+          {/* 우측 컨트롤 도구들 (테마 전환기, 링크 추가, 빠른 편집, 공유, 리셋) */}
           <div className="flex items-center gap-1.5 sm:gap-2">
             {/* 테마 스위처 */}
             <ThemeSwitcher
               currentThemeId={currentThemeId}
               onSelectTheme={handleSelectTheme}
             />
+
+            {/* 새 링크 추가 다이얼로그 버튼 */}
+            <button
+              type="button"
+              onClick={() => setIsAddLinkDialogOpen(true)}
+              className="apple-press-scale flex items-center gap-1.5 rounded-full bg-[#0066cc] px-3.5 py-1.5 text-[13px] font-semibold text-white shadow-sm hover:bg-[#0071e3] transition-colors"
+              title="새 링크 추가"
+            >
+              <Plus className="size-3.5 stroke-[2.5]" />
+              <span className="hidden sm:inline">링크 추가</span>
+            </button>
 
             {/* 빠른 수정 버튼 */}
             <button
@@ -195,21 +227,43 @@ export default function MyLinkPage() {
           {/* 링크 목록 스택 (Links Stack) */}
           <div className="space-y-3">
             {activeLinks.length > 0 ? (
-              activeLinks.map((link) => (
-                <LinkCard key={link.id} link={link} theme={theme} />
-              ))
+              <>
+                {activeLinks.map((link) => (
+                  <LinkCard key={link.id} link={link} theme={theme} />
+                ))}
+
+                {/* 프로필 카드 내부 인라인 새 링크 추가 버튼 */}
+                <button
+                  type="button"
+                  onClick={() => setIsAddLinkDialogOpen(true)}
+                  className="apple-press-scale group flex w-full items-center justify-center gap-2 rounded-2xl border border-dashed border-black/15 py-3.5 text-[13px] font-medium opacity-70 transition-all hover:opacity-100 hover:border-[#0066cc] hover:bg-black/5"
+                >
+                  <Plus className="size-4 text-[#0066cc]" />
+                  <span>새 링크 추가하기</span>
+                </button>
+              </>
             ) : (
               <div className="rounded-2xl border border-dashed border-zinc-300 p-8 text-center">
                 <p className="text-[14px] text-zinc-500">
                   활성화된 링크가 없습니다.
                 </p>
-                <button
-                  type="button"
-                  onClick={() => setIsEditModalOpen(true)}
-                  className="mt-3 text-[13px] font-medium text-[#0066cc] hover:underline"
-                >
-                  [빠른 편집]에서 링크 활성화하기
-                </button>
+                <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setIsAddLinkDialogOpen(true)}
+                    className="apple-press-scale flex items-center gap-1.5 rounded-full bg-[#0066cc] px-4 py-1.5 text-[13px] font-semibold text-white shadow-sm hover:bg-[#0071e3]"
+                  >
+                    <Plus className="size-3.5 stroke-[2.5]" />
+                    <span>새 링크 추가</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsEditModalOpen(true)}
+                    className="text-[13px] font-medium text-zinc-500 hover:text-zinc-800 hover:underline px-2"
+                  >
+                    [빠른 편집]에서 비활성 링크 확인
+                  </button>
+                </div>
               </div>
             )}
           </div>
@@ -238,6 +292,15 @@ export default function MyLinkPage() {
           <span>Apple 스타일 디자인 시스템 &amp; 로컬스토리지 시연 데모</span>
         </div>
       </footer>
+
+      {/* 새 링크 추가 다이얼로그 */}
+      <AddLinkDialog
+        isOpen={isAddLinkDialogOpen}
+        onOpenChange={setIsAddLinkDialogOpen}
+        onAddLink={handleAddNewLink}
+        currentTheme={theme}
+        existingLinks={data.links}
+      />
 
       {/* 빠른 수정 팝업 모달 */}
       <QuickEditModal
