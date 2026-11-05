@@ -29,6 +29,62 @@ export function getAnonymousLinksCollection() {
 }
 
 /**
+ * Firestore Timestamp 또는 다양한 날짜 형식을 ISO 문자열로 변환합니다.
+ */
+export function parseDateToIso(value: unknown): string | null {
+  if (!value) return null;
+  if (typeof value === "object" && value !== null) {
+    if ("toDate" in value && typeof (value as { toDate: () => Date }).toDate === "function") {
+      return (value as { toDate: () => Date }).toDate().toISOString();
+    }
+    if ("seconds" in value && typeof (value as { seconds: number }).seconds === "number") {
+      return new Date((value as { seconds: number }).seconds * 1000).toISOString();
+    }
+  }
+  if (typeof value === "string") {
+    return value;
+  }
+  if (typeof value === "number") {
+    return new Date(value).toISOString();
+  }
+  return null;
+}
+
+/**
+ * 날짜 값을 밀리초 단위 숫자로 변환합니다 (정렬용).
+ */
+export function getTimestampValue(value: unknown): number {
+  if (!value) return 0;
+  if (typeof value === "object" && value !== null) {
+    if ("toDate" in value && typeof (value as { toDate: () => Date }).toDate === "function") {
+      return (value as { toDate: () => Date }).toDate().getTime();
+    }
+    if ("seconds" in value && typeof (value as { seconds: number }).seconds === "number") {
+      return (value as { seconds: number }).seconds * 1000;
+    }
+  }
+  if (typeof value === "string") {
+    const parsed = Date.parse(value);
+    return isNaN(parsed) ? 0 : parsed;
+  }
+  if (typeof value === "number") {
+    return value;
+  }
+  return 0;
+}
+
+/**
+ * links 배열을 createdAt / createdat 기준 최신순(내림차순)으로 정렬합니다.
+ */
+export function sortLinksByLatest(links: LinkItem[]): LinkItem[] {
+  return [...links].sort((a, b) => {
+    const timeA = getTimestampValue(a.createdAt ?? a.createdat);
+    const timeB = getTimestampValue(b.createdAt ?? b.createdat);
+    return timeB - timeA;
+  });
+}
+
+/**
  * 신규 링크를 Firestore (users/anonymous/links) 컬렉션에 추가합니다.
  * @param newLinkData 추가할 링크 데이터 (id 제외)
  * @returns 생성된 문서 id를 포함한 LinkItem 객체
@@ -37,13 +93,16 @@ export async function addLinkToFirestore(
   newLinkData: Omit<LinkItem, "id">
 ): Promise<LinkItem> {
   const linksCol = getAnonymousLinksCollection();
+  const currentIso = new Date().toISOString();
 
   // Firestore는 undefined 필드 저장을 거부하므로 데이터 정제
+  // createdat 및 createdAt 두 필드를 모두 저장하여 대소문자 호환성 완벽 지원
   const docData: Record<string, unknown> = {
     title: newLinkData.title.trim(),
     url: newLinkData.url.trim(),
     isActive: newLinkData.isActive ?? true,
     createdAt: serverTimestamp(),
+    createdat: serverTimestamp(),
   };
 
   if (newLinkData.icon) {
@@ -63,7 +122,8 @@ export async function addLinkToFirestore(
     icon: newLinkData.icon,
     description: newLinkData.description?.trim(),
     isActive: newLinkData.isActive ?? true,
-    createdAt: new Date().toISOString(),
+    createdAt: currentIso,
+    createdat: currentIso,
   };
 
   // 로컬스토리지 캐시 동기화
@@ -72,7 +132,7 @@ export async function addLinkToFirestore(
       const rawData = localStorage.getItem(LOCAL_STORAGE_KEY);
       if (rawData) {
         const parsed: MyLinkProfileData = JSON.parse(rawData);
-        const updatedLinks = [createdLink, ...(parsed.links || [])];
+        const updatedLinks = sortLinksByLatest([createdLink, ...(parsed.links || [])]);
         localStorage.setItem(
           LOCAL_STORAGE_KEY,
           JSON.stringify({ ...parsed, links: updatedLinks })
@@ -87,27 +147,37 @@ export async function addLinkToFirestore(
 }
 
 /**
- * Firestore (users/anonymous/links) 컬렉션에서 등록된 링크 목록을 불러옵니다.
+ * Firestore (users/anonymous/links) 컬렉션에서 등록된 링크 목록을 createdat/createdAt 최신순으로 불러옵니다.
  */
 export async function getLinksFromFirestore(): Promise<LinkItem[]> {
   try {
     const linksCol = getAnonymousLinksCollection();
     let snapshot;
 
+    // 1차 시도: createdAt 내림차순 정렬 쿼리
     try {
       const q = query(linksCol, orderBy("createdAt", "desc"));
       snapshot = await getDocs(q);
     } catch {
-      // index가 없거나 이전 문서에 createdAt 필드가 없을 경우 대비
-      snapshot = await getDocs(linksCol);
+      // 2차 시도: 소문자 createdat 내림차순 정렬 쿼리
+      try {
+        const q2 = query(linksCol, orderBy("createdat", "desc"));
+        snapshot = await getDocs(q2);
+      } catch {
+        // 3차 시도: 단일 필드 인덱스 미생성 대비 컬렉션 전체 조회
+        snapshot = await getDocs(linksCol);
+      }
     }
 
     if (snapshot.empty) {
       return [];
     }
 
-    return snapshot.docs.map((docSnap) => {
+    const items: LinkItem[] = snapshot.docs.map((docSnap) => {
       const d = docSnap.data();
+      const rawCreatedAt = d.createdAt ?? d.createdat;
+      const isoCreatedAt = parseDateToIso(rawCreatedAt);
+
       return {
         id: docSnap.id,
         title: d.title || "",
@@ -115,9 +185,13 @@ export async function getLinksFromFirestore(): Promise<LinkItem[]> {
         icon: d.icon || "Globe",
         description: d.description || undefined,
         isActive: d.isActive !== undefined ? d.isActive : true,
-        createdAt: d.createdAt?.toDate ? d.createdAt.toDate().toISOString() : d.createdAt,
+        createdAt: isoCreatedAt,
+        createdat: isoCreatedAt,
       };
     });
+
+    // 클라이언트 사이드에서도 최신순 정렬을 보장하여 반환
+    return sortLinksByLatest(items);
   } catch (error) {
     console.error("Firestore 링크 목록 조회 중 오류 발생:", error);
     return [];
@@ -153,7 +227,7 @@ export async function updateLinkInFirestore(
 
 /**
  * 전체 프로필 및 링크 데이터를 받아옵니다.
- * - Firestore(users/anonymous/links)에 저장된 링크가 있으면 해당 목록을 우선적으로 반영합니다.
+ * - Firestore(users/anonymous/links)에 저장된 링크가 있으면 최신순으로 정렬하여 반영합니다.
  * - Firestore 데이터가 없으면 로컬 스토리지 또는 Mock 데이터를 안전하게 반환합니다.
  */
 export async function getMyLinkData(): Promise<MyLinkProfileData> {
@@ -172,7 +246,7 @@ export async function getMyLinkData(): Promise<MyLinkProfileData> {
     }
   }
 
-  // Firestore 연동: users/anonymous/links 에서 링크 확인
+  // Firestore 연동: users/anonymous/links 에서 링크 확인 및 최신순 정렬 반영
   try {
     const firestoreLinks = await getLinksFromFirestore();
     if (firestoreLinks.length > 0) {

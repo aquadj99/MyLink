@@ -8,6 +8,8 @@ import {
   saveMyLinkData,
   resetToMockData,
   addLinkToFirestore,
+  getLinksFromFirestore,
+  sortLinksByLatest,
 } from "@/lib/linkService";
 import { ProfileHeader } from "@/components/ProfileHeader";
 import { SocialIconsBar } from "@/components/SocialIconsBar";
@@ -30,16 +32,24 @@ export default function MyLinkPage() {
   const [isAddLinkDialogOpen, setIsAddLinkDialogOpen] = useState<boolean>(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
-  // 로컬스토리지 데이터 로드 및 초기 시딩
+  // 페이지 로드 시 Firestore(users/anonymous/links)에서 링크 목록 1회 로드 (실시간 리스너 미사용)
   useEffect(() => {
+    let isMounted = true;
+
     async function loadData() {
       const loaded = await getMyLinkData();
+      if (!isMounted) return;
       setData(loaded);
       if (loaded.profile.themeId && THEMES[loaded.profile.themeId]) {
         setCurrentThemeId(loaded.profile.themeId);
       }
     }
+
     loadData();
+
+    return () => {
+      isMounted = false;
+    };
   }, []);
 
   const theme: ThemeConfig = getTheme(currentThemeId);
@@ -69,22 +79,30 @@ export default function MyLinkPage() {
     }
   };
 
-  // 신규 링크 추가 핸들러 (Firestore: users/anonymous/links 에 영구 저장)
+  // 신규 링크 추가 핸들러 (Firestore: users/anonymous/links 에 추가 후 최신 목록 재조회 갱신)
   const handleAddNewLink = async (newLinkData: Omit<LinkItem, "id">) => {
     try {
-      // 1. Firestore users/anonymous/links 컬렉션에 저장
+      // 1. Firestore users/anonymous/links 컬렉션에 새 문서 추가
       const savedLink = await addLinkToFirestore(newLinkData);
 
-      // 2. 화면 상태 및 로컬 스토리지에 동기화
-      if (data) {
-        const updatedData: MyLinkProfileData = {
-          ...data,
-          links: [savedLink, ...(data.links || [])],
-        };
-        setData(updatedData);
+      // 2. 링크 추가 완료 후 Firestore에서 최신 링크 목록 1회 재조회하여 목록 갱신
+      try {
+        const freshLinks = await getLinksFromFirestore();
+        if (freshLinks.length > 0) {
+          setData((prev) => (prev ? { ...prev, links: freshLinks } : prev));
+        } else if (data) {
+          const updatedLinks = sortLinksByLatest([savedLink, ...(data.links || [])]);
+          setData((prev) => (prev ? { ...prev, links: updatedLinks } : prev));
+        }
+      } catch (err) {
+        console.warn("최신 링크 목록 재조회 실패, 로컬 상태로 반영:", err);
+        if (data) {
+          const updatedLinks = sortLinksByLatest([savedLink, ...(data.links || [])]);
+          setData((prev) => (prev ? { ...prev, links: updatedLinks } : prev));
+        }
       }
 
-      showToast(`'${savedLink.title}' 링크가 Firestore에 성공적으로 저장되었습니다.`);
+      showToast(`'${savedLink.title}' 링크가 성공적으로 추가되었습니다.`);
     } catch (error) {
       console.error("Firestore 링크 저장 실패:", error);
       showToast("링크 저장에 실패했습니다. Firebase 설정을 확인해주세요.");
