@@ -20,25 +20,15 @@ import { DynamicIcon } from "./DynamicIcon";
 import { LinkCard } from "./LinkCard";
 import {
   Plus,
-  Globe,
-  BookOpen,
-  Briefcase,
-  Code,
-  Package,
-  Coffee,
-  Mail,
-  Sparkles,
-  Laptop,
-  FileText,
-  Layers,
   CheckCircle2,
   AlertCircle,
+  Loader2,
 } from "lucide-react";
 
 interface AddLinkDialogProps {
   isOpen: boolean;
   onOpenChange: (open: boolean) => void;
-  onAddLink: (link: Omit<LinkItem, "id">) => void;
+  onAddLink: (link: Omit<LinkItem, "id">) => Promise<void> | void;
   currentTheme?: ThemeConfig;
   existingLinks?: LinkItem[];
 }
@@ -100,7 +90,17 @@ export function AddLinkDialog({
   const watchedIcon = watchedValues.icon || "Globe";
   const watchedIsActive = watchedValues.isActive ?? true;
 
-  // 다이얼로그가 닫히거나 열릴 때 폼 상태 초기화
+  const [submitError, setSubmitError] = React.useState<string | null>(null);
+  const [prevOpen, setPrevOpen] = React.useState(isOpen);
+
+  if (isOpen !== prevOpen) {
+    setPrevOpen(isOpen);
+    if (!isOpen) {
+      setSubmitError(null);
+    }
+  }
+
+  // 다이얼로그가 닫힐 때 폼 필드 리셋
   useEffect(() => {
     if (!isOpen) {
       reset({
@@ -115,23 +115,32 @@ export function AddLinkDialog({
 
   const handleClose = () => {
     reset();
+    setSubmitError(null);
     onOpenChange(false);
   };
 
-  const onSubmit = (data: AddLinkFormData) => {
+  const onSubmit = async (data: AddLinkFormData) => {
+    setSubmitError(null);
     let finalUrl = data.url.trim();
     if (!/^https?:\/\//i.test(finalUrl) && !finalUrl.startsWith("mailto:")) {
       finalUrl = `https://${finalUrl}`;
     }
 
-    onAddLink({
-      title: data.title.trim(),
-      url: finalUrl,
-      description: data.description?.trim() || undefined,
-      icon: data.icon,
-      isActive: data.isActive,
-    });
-    handleClose();
+    try {
+      await onAddLink({
+        title: data.title.trim(),
+        url: finalUrl,
+        description: data.description?.trim() || undefined,
+        icon: data.icon,
+        isActive: data.isActive,
+      });
+      handleClose();
+    } catch (err: unknown) {
+      console.error("링크 추가 실패:", err);
+      const errorMessage =
+        err instanceof Error ? err.message : "Firestore에 링크를 저장하는 중 오류가 발생했습니다.";
+      setSubmitError(errorMessage);
+    }
   };
 
   // 실시간 미리보기용 링크 객체
@@ -367,22 +376,40 @@ export function AddLinkDialog({
             )}
           </div>
 
+          {/* 에러 메시지 알림 (저장 실패 시) */}
+          {submitError && (
+            <div className="mx-6 mt-3 flex items-center gap-2 rounded-xl bg-red-50 p-3 text-[12px] font-medium text-red-600 border border-red-200">
+              <AlertCircle className="size-4 shrink-0 text-red-500" />
+              <span>{submitError}</span>
+            </div>
+          )}
+
           {/* 다이얼로그 푸터 버튼 */}
           <div className="flex items-center justify-end gap-2 border-t border-zinc-100 bg-zinc-50/70 px-6 py-4">
             <button
               type="button"
               onClick={handleClose}
-              className="apple-press-scale rounded-full border border-zinc-200 bg-white px-4 py-2 text-[13px] font-medium text-zinc-600 hover:bg-zinc-100 transition-colors"
+              disabled={isSubmitting}
+              className="apple-press-scale rounded-full border border-zinc-200 bg-white px-4 py-2 text-[13px] font-medium text-zinc-600 hover:bg-zinc-100 transition-colors disabled:opacity-50"
             >
               취소
             </button>
             <button
               type="submit"
               disabled={isSubmitting}
-              className="apple-press-scale flex items-center gap-1.5 rounded-full bg-[#0066cc] px-5 py-2 text-[13px] font-semibold text-white shadow-sm hover:bg-[#0071e3] transition-colors disabled:opacity-40"
+              className="apple-press-scale flex items-center gap-1.5 rounded-full bg-[#0066cc] px-5 py-2 text-[13px] font-semibold text-white shadow-sm hover:bg-[#0071e3] transition-colors disabled:opacity-50"
             >
-              <Plus className="size-3.5 stroke-[2.5]" />
-              링크 추가하기
+              {isSubmitting ? (
+                <>
+                  <Loader2 className="size-3.5 animate-spin" />
+                  <span>Firestore 저장 중...</span>
+                </>
+              ) : (
+                <>
+                  <Plus className="size-3.5 stroke-[2.5]" />
+                  <span>링크 추가하기</span>
+                </>
+              )}
             </button>
           </div>
         </form>

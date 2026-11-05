@@ -19,6 +19,7 @@ export interface LinkItem {
   icon?: string;
   description?: string;
   isActive: boolean;
+  createdAt?: string | number | null;
 }
 
 export interface UserProfile {

@@ -7,6 +7,7 @@ import {
   getMyLinkData,
   saveMyLinkData,
   resetToMockData,
+  addLinkToFirestore,
 } from "@/lib/linkService";
 import { ProfileHeader } from "@/components/ProfileHeader";
 import { SocialIconsBar } from "@/components/SocialIconsBar";
@@ -19,8 +20,6 @@ import {
   Share2,
   Edit3,
   Check,
-  Sparkles,
-  ExternalLink,
   Plus,
 } from "lucide-react";
 
@@ -70,22 +69,27 @@ export default function MyLinkPage() {
     }
   };
 
-  // 신규 링크 추가 핸들러
-  const handleAddNewLink = (newLinkData: Omit<LinkItem, "id">) => {
-    if (!data) return;
-    const newLink: LinkItem = {
-      ...newLinkData,
-      id: `link-${Date.now()}`,
-    };
+  // 신규 링크 추가 핸들러 (Firestore: users/anonymous/links 에 영구 저장)
+  const handleAddNewLink = async (newLinkData: Omit<LinkItem, "id">) => {
+    try {
+      // 1. Firestore users/anonymous/links 컬렉션에 저장
+      const savedLink = await addLinkToFirestore(newLinkData);
 
-    const updatedData: MyLinkProfileData = {
-      ...data,
-      links: [newLink, ...(data.links || [])],
-    };
+      // 2. 화면 상태 및 로컬 스토리지에 동기화
+      if (data) {
+        const updatedData: MyLinkProfileData = {
+          ...data,
+          links: [savedLink, ...(data.links || [])],
+        };
+        setData(updatedData);
+      }
 
-    setData(updatedData);
-    saveMyLinkData(updatedData);
-    showToast(`'${newLink.title}' 링크가 성공적으로 추가되었습니다.`);
+      showToast(`'${savedLink.title}' 링크가 Firestore에 성공적으로 저장되었습니다.`);
+    } catch (error) {
+      console.error("Firestore 링크 저장 실패:", error);
+      showToast("링크 저장에 실패했습니다. Firebase 설정을 확인해주세요.");
+      throw error;
+    }
   };
 
   // 빠른 수정 저장 핸들러

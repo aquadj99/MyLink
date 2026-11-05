@@ -26,7 +26,6 @@ import {
   Plus,
   Trash2,
   Edit2,
-  LucideIcon,
 } from "lucide-react";
 
 // Github SVG

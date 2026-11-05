@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
-import { THEMES, ThemeConfig } from "@/types/theme";
+import { THEMES } from "@/types/theme";
 import { Palette, Check } from "lucide-react";
 
 interface ThemeSwitcherProps {
