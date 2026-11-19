@@ -10,6 +10,8 @@ import {
   addLinkToFirestore,
   getLinksFromFirestore,
   sortLinksByLatest,
+  updateLinkInFirestore,
+  deleteLinkFromFirestore,
 } from "@/lib/linkService";
 import { ProfileHeader } from "@/components/ProfileHeader";
 import { SocialIconsBar } from "@/components/SocialIconsBar";
@@ -17,6 +19,8 @@ import { LinkCard } from "@/components/LinkCard";
 import { ThemeSwitcher } from "@/components/ThemeSwitcher";
 import { QuickEditModal } from "@/components/QuickEditModal";
 import { AddLinkDialog } from "@/components/AddLinkDialog";
+import { EditLinkDialog } from "@/components/EditLinkDialog";
+import { DeleteLinkModal } from "@/components/DeleteLinkModal";
 import {
   RotateCcw,
   Share2,
@@ -31,6 +35,10 @@ export default function MyLinkPage() {
   const [isEditModalOpen, setIsEditModalOpen] = useState<boolean>(false);
   const [isAddLinkDialogOpen, setIsAddLinkDialogOpen] = useState<boolean>(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+
+  // 링크 수정/삭제용 state
+  const [editingLink, setEditingLink] = useState<LinkItem | null>(null);
+  const [deletingLink, setDeletingLink] = useState<LinkItem | null>(null);
 
   // 페이지 로드 시 Firestore(users/anonymous/links)에서 링크 목록 1회 로드 (실시간 리스너 미사용)
   useEffect(() => {
@@ -116,6 +124,56 @@ export default function MyLinkPage() {
     setCurrentThemeId(newData.profile.themeId);
     saveMyLinkData(newData);
     showToast("프로필 및 링크 정보가 저장되었습니다.");
+  };
+
+  // 링크 수정 핸들러 (Firestore: users/anonymous/links/{id} 업데이트)
+  const handleEditLink = async (id: string, updates: Partial<Omit<LinkItem, "id">>) => {
+    try {
+      // Firestore 저장 + 최소 로딩 시간 800ms (로딩 UI가 충분히 보이도록)
+      await Promise.all([
+        updateLinkInFirestore(id, updates),
+        new Promise((resolve) => setTimeout(resolve, 800)),
+      ]);
+
+      // 로컬 상태를 직접 갱신 (불필요한 Firestore 재조회 방지)
+      setData((prev) => {
+        if (!prev) return prev;
+        const updatedLinks = prev.links.map((l) =>
+          l.id === id ? { ...l, ...updates } : l
+        );
+        return { ...prev, links: updatedLinks };
+      });
+
+      showToast(`'${updates.title ?? "링크"}' 정보가 수정되었습니다.`);
+    } catch (error) {
+      console.error("Firestore 링크 수정 실패:", error);
+      showToast("링크 수정에 실패했습니다. Firebase 설정을 확인해주세요.");
+      throw error;
+    }
+  };
+
+  // 링크 삭제 핸들러 (Firestore: users/anonymous/links/{id} 삭제)
+  const handleDeleteLink = async (id: string) => {
+    const targetLink = data?.links.find((l) => l.id === id);
+    try {
+      // Firestore 삭제 + 최소 로딩 시간 800ms (로딩 UI가 충분히 보이도록)
+      await Promise.all([
+        deleteLinkFromFirestore(id),
+        new Promise((resolve) => setTimeout(resolve, 800)),
+      ]);
+
+      // 로컬 상태에서 해당 링크 제거
+      setData((prev) => {
+        if (!prev) return prev;
+        return { ...prev, links: prev.links.filter((l) => l.id !== id) };
+      });
+
+      showToast(`'${targetLink?.title ?? "링크"}' 링크가 삭제되었습니다.`);
+    } catch (error) {
+      console.error("Firestore 링크 삭제 실패:", error);
+      showToast("링크 삭제에 실패했습니다. Firebase 설정을 확인해주세요.");
+      throw error;
+    }
   };
 
   // 샘플 데이터 원클릭 리셋 핸들러
@@ -251,7 +309,14 @@ export default function MyLinkPage() {
             {activeLinks.length > 0 ? (
               <>
                 {activeLinks.map((link) => (
-                  <LinkCard key={link.id} link={link} theme={theme} />
+                  <LinkCard
+                    key={link.id}
+                    link={link}
+                    theme={theme}
+                    onEdit={(l) => setEditingLink(l)}
+                    onDelete={(l) => setDeletingLink(l)}
+                    isEditing={editingLink?.id === link.id}
+                  />
                 ))}
 
                 {/* 프로필 카드 내부 인라인 새 링크 추가 버튼 */}
@@ -322,6 +387,24 @@ export default function MyLinkPage() {
         onAddLink={handleAddNewLink}
         currentTheme={theme}
         existingLinks={data.links}
+      />
+
+      {/* 링크 수정 다이얼로그 */}
+      <EditLinkDialog
+        isOpen={editingLink !== null}
+        onOpenChange={(open) => { if (!open) setEditingLink(null); }}
+        link={editingLink}
+        onEditLink={handleEditLink}
+        currentTheme={theme}
+        existingLinks={data.links}
+      />
+
+      {/* 링크 삭제 확인 모달 */}
+      <DeleteLinkModal
+        isOpen={deletingLink !== null}
+        onClose={() => setDeletingLink(null)}
+        link={deletingLink}
+        onDeleteLink={handleDeleteLink}
       />
 
       {/* 빠른 수정 팝업 모달 */}

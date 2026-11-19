@@ -67,3 +67,18 @@ export const createAddLinkSchema = (existingUrls: string[] = []) =>
   });
 
 export type AddLinkFormData = z.infer<ReturnType<typeof createAddLinkSchema>>;
+
+/**
+ * 링크 수정용 Zod 유효성 검증 스키마 생성 팩토리
+ * @param existingUrls 이미 등록된 링크의 URL 목록 (중복 검사용)
+ * @param currentUrl 현재 수정 중인 링크의 URL (중복 검사에서 제외)
+ */
+export const createEditLinkSchema = (existingUrls: string[] = [], currentUrl: string = "") => {
+  const normalizedCurrent = currentUrl.replace(/\/$/, "").toLowerCase();
+  const filteredUrls = existingUrls.filter(
+    (u) => u.replace(/\/$/, "").toLowerCase() !== normalizedCurrent
+  );
+  return createAddLinkSchema(filteredUrls);
+};
+
+export type EditLinkFormData = z.infer<ReturnType<typeof createEditLinkSchema>>;
