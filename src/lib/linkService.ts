@@ -1,5 +1,5 @@
 import { MOCK_LINKS, MOCK_PROFILE_DATA } from "@/data/mockData";
-import { LinkItem, MyLinkProfileData } from "@/types/link";
+import { LinkItem, MyLinkProfileData, UserProfile } from "@/types/link";
 import { db } from "@/lib/firebase";
 import {
   collection,
@@ -11,21 +11,38 @@ import {
   doc,
   deleteDoc,
   updateDoc,
+  getDoc,
+  setDoc,
 } from "firebase/firestore";
 
 export const LOCAL_STORAGE_KEY = "mylink_profile_data";
 
 /**
- * Firestore 익명 사용자 링크 컬렉션 경로: users/anonymous/links
+ * 특정 유저의 Firestore 문서 경로 반환: users/{userId}
  */
-export const FIRESTORE_LINKS_PATH = "users/anonymous/links" as const;
-export const FIRESTORE_COLLECTION_PARTS = ["users", "anonymous", "links"] as const;
+export function getUserDocPath(userId: string = "anonymous"): string {
+  return `users/${userId}`;
+}
 
 /**
- * Firestore 컬렉션 참조를 생성합니다.
+ * 특정 유저의 Firestore 링크 컬렉션 경로 반환: users/{userId}/links
  */
-export function getAnonymousLinksCollection() {
-  return collection(db, FIRESTORE_COLLECTION_PARTS[0], FIRESTORE_COLLECTION_PARTS[1], FIRESTORE_COLLECTION_PARTS[2]);
+export function getUserLinksPath(userId: string = "anonymous"): string {
+  return `users/${userId}/links`;
+}
+
+/**
+ * 특정 유저의 Firestore 문서 참조 반환: doc(db, "users", userId)
+ */
+export function getUserDocRef(userId: string = "anonymous") {
+  return doc(db, "users", userId);
+}
+
+/**
+ * 특정 유저의 Firestore 컬렉션 참조를 생성합니다: collection(db, "users", userId, "links")
+ */
+export function getUserLinksCollection(userId: string = "anonymous") {
+  return collection(db, "users", userId, "links");
 }
 
 /**
@@ -85,18 +102,75 @@ export function sortLinksByLatest(links: LinkItem[]): LinkItem[] {
 }
 
 /**
- * 신규 링크를 Firestore (users/anonymous/links) 컬렉션에 추가합니다.
+ * Firestore (users/{userId}) 문서에서 유저 프로필 정보를 가져옵니다.
+ */
+export async function getUserProfileFromFirestore(userId: string): Promise<UserProfile | null> {
+  try {
+    const userDocSnap = await getDoc(getUserDocRef(userId));
+    if (userDocSnap.exists()) {
+      const data = userDocSnap.data();
+      return {
+        handle: data.handle || `@${userId.slice(0, 8)}`,
+        displayName: data.displayName || data.name || "사용자",
+        bio: data.bio || "",
+        avatarUrl: data.avatarUrl || data.photoURL || "",
+        themeId: data.themeId || "apple-modern",
+      };
+    }
+    return null;
+  } catch (error) {
+    console.error(`users/${userId} 유저 프로필 조회 실패:`, error);
+    return null;
+  }
+}
+
+/**
+ * Firestore (users/{userId}) 문서에 유저 프로필 및 계정 정보를 저장/동기화합니다.
+ */
+export async function saveUserProfileToFirestore(
+  userId: string,
+  profile: Partial<UserProfile>,
+  authUserData?: { email?: string | null; displayName?: string | null; photoURL?: string | null }
+): Promise<void> {
+  try {
+    const userDoc = getUserDocRef(userId);
+    const cleanData: Record<string, unknown> = {
+      updatedAt: serverTimestamp(),
+    };
+
+    if (profile.displayName !== undefined) cleanData.displayName = profile.displayName;
+    if (profile.handle !== undefined) cleanData.handle = profile.handle;
+    if (profile.bio !== undefined) cleanData.bio = profile.bio;
+    if (profile.avatarUrl !== undefined) cleanData.avatarUrl = profile.avatarUrl;
+    if (profile.themeId !== undefined) cleanData.themeId = profile.themeId;
+
+    if (authUserData) {
+      if (authUserData.email) cleanData.email = authUserData.email;
+      if (authUserData.displayName && !profile.displayName) cleanData.displayName = authUserData.displayName;
+      if (authUserData.photoURL && !profile.avatarUrl) cleanData.avatarUrl = authUserData.photoURL;
+      cleanData.uid = userId;
+    }
+
+    await setDoc(userDoc, cleanData, { merge: true });
+  } catch (error) {
+    console.error(`users/${userId} 프로필 정보 저장 실패:`, error);
+  }
+}
+
+/**
+ * 신규 링크를 Firestore (users/{userId}/links) 컬렉션에 추가합니다.
  * @param newLinkData 추가할 링크 데이터 (id 제외)
+ * @param userId 사용자 UID (기본값: anonymous)
  * @returns 생성된 문서 id를 포함한 LinkItem 객체
  */
 export async function addLinkToFirestore(
-  newLinkData: Omit<LinkItem, "id">
+  newLinkData: Omit<LinkItem, "id">,
+  userId: string = "anonymous"
 ): Promise<LinkItem> {
-  const linksCol = getAnonymousLinksCollection();
+  const linksCol = getUserLinksCollection(userId);
   const currentIso = new Date().toISOString();
 
   // Firestore는 undefined 필드 저장을 거부하므로 데이터 정제
-  // createdat 및 createdAt 두 필드를 모두 저장하여 대소문자 호환성 완벽 지원
   const docData: Record<string, unknown> = {
     title: newLinkData.title.trim(),
     url: newLinkData.url.trim(),
@@ -126,15 +200,16 @@ export async function addLinkToFirestore(
     createdat: currentIso,
   };
 
-  // 로컬스토리지 캐시 동기화
+  // 로컬스토리지 캐시 동기화 (유저별 키 분리)
   if (typeof window !== "undefined") {
     try {
-      const rawData = localStorage.getItem(LOCAL_STORAGE_KEY);
+      const storageKey = `${LOCAL_STORAGE_KEY}_${userId}`;
+      const rawData = localStorage.getItem(storageKey);
       if (rawData) {
         const parsed: MyLinkProfileData = JSON.parse(rawData);
         const updatedLinks = sortLinksByLatest([createdLink, ...(parsed.links || [])]);
         localStorage.setItem(
-          LOCAL_STORAGE_KEY,
+          storageKey,
           JSON.stringify({ ...parsed, links: updatedLinks })
         );
       }
@@ -147,11 +222,12 @@ export async function addLinkToFirestore(
 }
 
 /**
- * Firestore (users/anonymous/links) 컬렉션에서 등록된 링크 목록을 createdat/createdAt 최신순으로 불러옵니다.
+ * Firestore (users/{userId}/links) 컬렉션에서 등록된 링크 목록을 최신순으로 불러옵니다.
+ * @param userId 사용자 UID (기본값: anonymous)
  */
-export async function getLinksFromFirestore(): Promise<LinkItem[]> {
+export async function getLinksFromFirestore(userId: string = "anonymous"): Promise<LinkItem[]> {
   try {
-    const linksCol = getAnonymousLinksCollection();
+    const linksCol = getUserLinksCollection(userId);
     let snapshot;
 
     // 1차 시도: createdAt 내림차순 정렬 쿼리
@@ -190,30 +266,30 @@ export async function getLinksFromFirestore(): Promise<LinkItem[]> {
       };
     });
 
-    // 클라이언트 사이드에서도 최신순 정렬을 보장하여 반환
     return sortLinksByLatest(items);
   } catch (error) {
-    console.error("Firestore 링크 목록 조회 중 오류 발생:", error);
+    console.error(`Firestore 링크 목록 조회 중 오류 발생 (users/${userId}/links):`, error);
     return [];
   }
 }
 
 /**
- * Firestore (users/anonymous/links) 컬렉션에서 문서를 삭제합니다.
+ * Firestore (users/{userId}/links) 컬렉션에서 문서를 삭제합니다.
  */
-export async function deleteLinkFromFirestore(id: string): Promise<void> {
-  const docRef = doc(db, FIRESTORE_COLLECTION_PARTS[0], FIRESTORE_COLLECTION_PARTS[1], FIRESTORE_COLLECTION_PARTS[2], id);
+export async function deleteLinkFromFirestore(id: string, userId: string = "anonymous"): Promise<void> {
+  const docRef = doc(db, "users", userId, "links", id);
   await deleteDoc(docRef);
 }
 
 /**
- * Firestore (users/anonymous/links) 컬렉션의 문서를 수정합니다.
+ * Firestore (users/{userId}/links) 컬렉션의 문서를 수정합니다.
  */
 export async function updateLinkInFirestore(
   id: string,
-  updates: Partial<Omit<LinkItem, "id">>
+  updates: Partial<Omit<LinkItem, "id">>,
+  userId: string = "anonymous"
 ): Promise<void> {
-  const docRef = doc(db, FIRESTORE_COLLECTION_PARTS[0], FIRESTORE_COLLECTION_PARTS[1], FIRESTORE_COLLECTION_PARTS[2], id);
+  const docRef = doc(db, "users", userId, "links", id);
   const cleanUpdates: Record<string, unknown> = {};
 
   if (updates.title !== undefined) cleanUpdates.title = updates.title;
@@ -227,18 +303,21 @@ export async function updateLinkInFirestore(
 
 /**
  * 전체 프로필 및 링크 데이터를 받아옵니다.
- * - Firestore(users/anonymous/links)에 저장된 링크가 있으면 최신순으로 정렬하여 반영합니다.
- * - Firestore 데이터가 없으면 로컬 스토리지 또는 Mock 데이터를 안전하게 반환합니다.
+ * 1. users/{userId} 문서에서 프로필 정보(이름, 핸들, 소개글, 테마 등)를 조회합니다.
+ * 2. users/{userId}/links 컬렉션에서 링크 목록을 최신순으로 조회합니다.
  */
-export async function getMyLinkData(): Promise<MyLinkProfileData> {
-  let profileData: MyLinkProfileData = MOCK_PROFILE_DATA;
+export async function getMyLinkData(userId: string = "anonymous"): Promise<MyLinkProfileData> {
+  let profileData: MyLinkProfileData = {
+    ...MOCK_PROFILE_DATA,
+    links: [],
+  };
+
+  const storageKey = `${LOCAL_STORAGE_KEY}_${userId}`;
 
   if (typeof window !== "undefined") {
     try {
-      const rawData = localStorage.getItem(LOCAL_STORAGE_KEY);
-      if (!rawData) {
-        localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(MOCK_PROFILE_DATA));
-      } else {
+      const rawData = localStorage.getItem(storageKey);
+      if (rawData) {
         profileData = JSON.parse(rawData);
       }
     } catch (error) {
@@ -246,17 +325,28 @@ export async function getMyLinkData(): Promise<MyLinkProfileData> {
     }
   }
 
-  // Firestore 연동: users/anonymous/links 에서 링크 확인 및 최신순 정렬 반영
+  // 1. Firestore 연동: users/{userId} 에서 유저 정보 확인
   try {
-    const firestoreLinks = await getLinksFromFirestore();
-    if (firestoreLinks.length > 0) {
-      profileData = {
-        ...profileData,
-        links: firestoreLinks,
+    const firestoreProfile = await getUserProfileFromFirestore(userId);
+    if (firestoreProfile) {
+      profileData.profile = {
+        ...profileData.profile,
+        ...firestoreProfile,
       };
-      if (typeof window !== "undefined") {
-        localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(profileData));
-      }
+    }
+  } catch (err) {
+    console.warn(`users/${userId} 프로필 불러오기 실패 (기본값 유지):`, err);
+  }
+
+  // 2. Firestore 연동: users/{userId}/links 에서 링크 확인 및 최신순 정렬 반영
+  try {
+    const firestoreLinks = await getLinksFromFirestore(userId);
+    profileData = {
+      ...profileData,
+      links: firestoreLinks,
+    };
+    if (typeof window !== "undefined") {
+      localStorage.setItem(storageKey, JSON.stringify(profileData));
     }
   } catch (error) {
     console.warn("Firestore에서 링크를 불러오지 못해 로컬 데이터를 유지합니다:", error);
@@ -266,28 +356,22 @@ export async function getMyLinkData(): Promise<MyLinkProfileData> {
 }
 
 /**
- * 링크 목록 데이터만 필터링하여 받아옵니다.
- * @param onlyActive true일 경우 활성화된(isActive === true) 링크만 필터링하여 반환합니다. (기본값: true)
+ * 로컬스토리지 및 Firestore에 변경된 프로필 및 링크 데이터를 저장합니다.
  */
-export async function getLinks(onlyActive: boolean = true): Promise<LinkItem[]> {
-  const data = await getMyLinkData();
-  const links = data.links || MOCK_LINKS;
-
-  if (onlyActive) {
-    return links.filter((link) => link.isActive);
-  }
-
-  return links;
-}
-
-/**
- * 로컬스토리지에 변경된 프로필 및 링크 데이터를 저장합니다.
- */
-export function saveMyLinkData(data: MyLinkProfileData): boolean {
+export function saveMyLinkData(data: MyLinkProfileData, userId: string = "anonymous"): boolean {
   if (typeof window === "undefined") return false;
 
   try {
-    localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(data));
+    const storageKey = `${LOCAL_STORAGE_KEY}_${userId}`;
+    localStorage.setItem(storageKey, JSON.stringify(data));
+
+    // Firestore users/{userId} 에도 비동기적으로 프로필 동기화
+    if (userId !== "anonymous") {
+      saveUserProfileToFirestore(userId, data.profile).catch((err) =>
+        console.warn("Firestore 프로필 동기화 오류 (비동기):", err)
+      );
+    }
+
     return true;
   } catch (error) {
     console.error("Failed to save data to localStorage:", error);
@@ -298,9 +382,10 @@ export function saveMyLinkData(data: MyLinkProfileData): boolean {
 /**
  * 로컬스토리지 데이터를 기본 Mock 더미 데이터로 리셋합니다.
  */
-export function resetToMockData(): MyLinkProfileData {
+export function resetToMockData(userId: string = "anonymous"): MyLinkProfileData {
+  const storageKey = `${LOCAL_STORAGE_KEY}_${userId}`;
   if (typeof window !== "undefined") {
-    localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(MOCK_PROFILE_DATA));
+    localStorage.setItem(storageKey, JSON.stringify(MOCK_PROFILE_DATA));
   }
   return MOCK_PROFILE_DATA;
 }
