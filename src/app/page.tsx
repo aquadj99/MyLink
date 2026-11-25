@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import Image from "next/image";
-import { MyLinkProfileData, LinkItem } from "@/types/link";
+import { MyLinkProfileData, LinkItem, UserProfile, SocialLink } from "@/types/link";
 import { THEMES, getTheme, ThemeConfig } from "@/types/theme";
 import {
   getMyLinkData,
@@ -16,6 +16,7 @@ import {
   getUserLinksPath,
   getUserDocPath,
   saveUserProfileToFirestore,
+  updateProfile,
 } from "@/lib/linkService";
 import { ProfileHeader } from "@/components/ProfileHeader";
 import { SocialIconsBar } from "@/components/SocialIconsBar";
@@ -25,6 +26,7 @@ import { QuickEditModal } from "@/components/QuickEditModal";
 import { AddLinkDialog } from "@/components/AddLinkDialog";
 import { EditLinkDialog } from "@/components/EditLinkDialog";
 import { DeleteLinkModal } from "@/components/DeleteLinkModal";
+import { EditProfileDialog } from "@/components/EditProfileDialog";
 import { useAuth } from "@/context/AuthContext";
 import {
   RotateCcw,
@@ -37,6 +39,7 @@ import {
   FolderGit2,
   Lock,
   Sparkles,
+  UserPen,
 } from "lucide-react";
 
 export default function MyLinkPage() {
@@ -44,6 +47,7 @@ export default function MyLinkPage() {
 
   const [data, setData] = useState<MyLinkProfileData | null>(null);
   const [currentThemeId, setCurrentThemeId] = useState<string>("apple-modern");
+  const [isEditProfileDialogOpen, setIsEditProfileDialogOpen] = useState<boolean>(false);
   const [isEditModalOpen, setIsEditModalOpen] = useState<boolean>(false);
   const [isAddLinkDialogOpen, setIsAddLinkDialogOpen] = useState<boolean>(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -165,9 +169,62 @@ export default function MyLinkPage() {
     }
   };
 
+  // 프로필 수정 핸들러 (Firestore: users/{uid} 문서 업데이트 및 로컬스토리지 동기화)
+  const handleSaveProfile = async (
+    updatedProfile: UserProfile,
+    updatedSocialLinks?: SocialLink[]
+  ) => {
+    if (!currentUid || !data) {
+      showToast("로그인 후 프로필을 수정할 수 있습니다.");
+      return;
+    }
+
+    // 변경된 사항이 없으면 Firestore 및 로컬스토리지 업데이트 방지
+    const isProfileUnchanged =
+      data.profile.displayName.trim() === updatedProfile.displayName.trim() &&
+      data.profile.handle.replace(/^@/, "").trim() === updatedProfile.handle.replace(/^@/, "").trim() &&
+      (data.profile.bio || "").trim() === (updatedProfile.bio || "").trim() &&
+      (data.profile.avatarUrl || "").trim() === (updatedProfile.avatarUrl || "").trim();
+
+    const currSocials = data.socialLinks || [];
+    const nextSocials = updatedSocialLinks || [];
+    const isSocialUnchanged =
+      currSocials.length === nextSocials.length &&
+      currSocials.every((curr) => {
+        const next = nextSocials.find((n) => n.platform === curr.platform);
+        return next && next.url.trim() === curr.url.trim();
+      });
+
+    if (isProfileUnchanged && isSocialUnchanged) {
+      showToast("변경된 사항이 없습니다.");
+      return;
+    }
+
+    try {
+      await updateProfile(currentUid, updatedProfile, updatedSocialLinks);
+      setData((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          profile: updatedProfile,
+          socialLinks: updatedSocialLinks ?? prev.socialLinks,
+        };
+      });
+      showToast("프로필 정보가 성공적으로 수정되었습니다.");
+    } catch (error) {
+      console.error("Firestore 프로필 수정 실패:", error);
+      showToast("프로필 수정에 실패했습니다. Firebase 설정을 확인해주세요.");
+      throw error;
+    }
+  };
+
   // 빠른 수정 저장 핸들러
   const handleSaveQuickEdit = (newData: MyLinkProfileData) => {
-    if (!currentUid) return;
+    if (!currentUid || !data) return;
+    if (JSON.stringify(data) === JSON.stringify(newData)) {
+      showToast("변경된 사항이 없습니다.");
+      return;
+    }
     setData(newData);
     setCurrentThemeId(newData.profile.themeId);
     saveMyLinkData(newData, currentUid);
@@ -177,6 +234,20 @@ export default function MyLinkPage() {
   // 링크 수정 핸들러 (Firestore: users/{user.uid}/links/{id} 업데이트)
   const handleEditLink = async (id: string, updates: Partial<Omit<LinkItem, "id">>) => {
     if (!currentUid) return;
+    const targetLink = data?.links.find((l) => l.id === id);
+    if (targetLink) {
+      const isUnchanged =
+        (updates.title === undefined || updates.title.trim() === targetLink.title.trim()) &&
+        (updates.url === undefined || updates.url.trim() === targetLink.url.trim()) &&
+        (updates.description === undefined || (updates.description || "").trim() === (targetLink.description || "").trim()) &&
+        (updates.icon === undefined || updates.icon === (targetLink.icon || "Globe")) &&
+        (updates.isActive === undefined || updates.isActive === targetLink.isActive);
+
+      if (isUnchanged) {
+        showToast("변경된 사항이 없습니다.");
+        return;
+      }
+    }
     try {
       await Promise.all([
         updateLinkInFirestore(id, updates, currentUid),
@@ -270,93 +341,92 @@ export default function MyLinkPage() {
       className={`min-h-screen w-full transition-colors duration-300 font-sans antialiased flex flex-col justify-between ${theme.pageBgClass}`}
     >
       {/* ========================================================= */}
-      {/* 1. 상단 글로벌 헤더 바 (구글 로그인 및 유저 정보/경로 표시)   */}
+      {/* 1. 상단 글로벌 헤더 바 (브랜드, 로그인 상태, 툴바)          */}
       {/* ========================================================= */}
-      <header className="sticky top-0 z-30 w-full border-b border-black/5 bg-white/80 backdrop-blur-xl transition-all">
-        <div className="mx-auto flex h-16 max-w-5xl items-center justify-between px-4 sm:px-6">
-          {/* 브랜드 로고 및 현재 경로/사용자 뱃지 */}
-          <div className="flex items-center gap-3">
-            <span className="flex size-8 items-center justify-center rounded-xl bg-[#0066cc] text-white font-bold text-sm shadow-sm">
+      <header className="sticky top-0 z-30 w-full border-b border-black/5 bg-white/85 backdrop-blur-xl transition-all">
+        <div className="w-full max-w-7xl mx-auto flex h-16 items-center justify-between px-4 sm:px-6 lg:px-8 gap-4">
+          {/* 브랜드 로고 및 상태 뱃지 */}
+          <div className="flex items-center gap-3 shrink-0">
+            <span className="flex size-9 items-center justify-center rounded-xl bg-[#0066cc] text-white font-bold text-sm shadow-sm shrink-0">
               M
             </span>
-            <div className="flex flex-col">
-              <div className="flex items-center gap-2">
-                <span className="text-[16px] font-semibold tracking-tight text-[#1d1d1f]">
-                  MyLink
+            <div className="flex items-center gap-2">
+              <span className="text-[17px] font-bold tracking-tight text-[#1d1d1f]">
+                MyLink
+              </span>
+              {user ? (
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 border border-emerald-200/80 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700 shrink-0 whitespace-nowrap">
+                  <span className="size-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                  로그인됨
                 </span>
-                {user ? (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200/60 px-2 py-0.5 text-[11px] font-medium text-emerald-700">
-                    <span className="size-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                    로그인됨
-                  </span>
-                ) : (
-                  <span className="rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] font-semibold text-zinc-600">
-                    Guest Mode
-                  </span>
-                )}
-              </div>
-
-              {/* Firestore 경로 및 사용자 UID 표시 */}
-              <div className="flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-2 text-[11px] text-zinc-500 font-mono">
-                <div className="flex items-center gap-1">
-                  <FolderGit2 className="size-3 text-zinc-400" />
-                  <span>유저:</span>
-                  <span className="font-semibold text-zinc-700">
-                    {user ? getUserDocPath(user.uid) : "미인증"}
-                  </span>
-                </div>
-                {user && (
-                  <>
-                    <span className="hidden sm:inline text-zinc-300">•</span>
-                    <div className="flex items-center gap-1">
-                      <span>링크 컬렉션:</span>
-                      <span className="font-semibold text-zinc-700 underline decoration-zinc-300">
-                        {getUserLinksPath(user.uid)}
-                      </span>
-                    </div>
-                  </>
-                )}
-              </div>
+              ) : (
+                <span className="rounded-full bg-zinc-100 px-2.5 py-0.5 text-[11px] font-semibold text-zinc-600 shrink-0 whitespace-nowrap">
+                  Guest Mode
+                </span>
+              )}
             </div>
+
+            {/* 유저 저장소 경로 표시 (데스크톱 전용 서브 뱃지) */}
+            {user && (
+              <div className="hidden xl:flex items-center gap-1.5 text-[11px] text-zinc-400 font-mono bg-zinc-50 border border-zinc-200/60 rounded-full px-2.5 py-0.5 ml-2">
+                <FolderGit2 className="size-3 text-zinc-400 shrink-0" />
+                <span className="truncate max-w-[200px]" title={getUserLinksPath(user.uid)}>
+                  users/{user.uid.slice(0, 8)}...
+                </span>
+              </div>
+            )}
           </div>
 
           {/* 우측 컨트롤 도구들 */}
-          <div className="flex items-center gap-2 sm:gap-3">
+          <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
             {user ? (
               <>
                 {/* 테마 스위처 */}
-                <ThemeSwitcher
-                  currentThemeId={currentThemeId}
-                  onSelectTheme={handleSelectTheme}
-                />
+                <div className="shrink-0">
+                  <ThemeSwitcher
+                    currentThemeId={currentThemeId}
+                    onSelectTheme={handleSelectTheme}
+                  />
+                </div>
 
                 {/* 새 링크 추가 다이얼로그 버튼 */}
                 <button
                   type="button"
                   onClick={() => setIsAddLinkDialogOpen(true)}
-                  className="apple-press-scale flex items-center gap-1.5 rounded-full bg-[#0066cc] px-3.5 py-1.5 text-[13px] font-semibold text-white shadow-sm hover:bg-[#0071e3] transition-colors"
+                  className="apple-press-scale flex items-center gap-1.5 rounded-full bg-[#0066cc] px-3.5 py-1.5 text-[13px] font-semibold text-white shadow-xs hover:bg-[#0071e3] transition-colors shrink-0 whitespace-nowrap"
                   title="새 링크 추가"
                 >
                   <Plus className="size-3.5 stroke-[2.5]" />
-                  <span className="hidden sm:inline">링크 추가</span>
+                  <span>링크 추가</span>
                 </button>
 
-                {/* 빠른 수정 버튼 */}
+                {/* 프로필 수정 버튼 */}
+                <button
+                  type="button"
+                  onClick={() => setIsEditProfileDialogOpen(true)}
+                  className="apple-press-scale flex items-center gap-1.5 rounded-full border border-black/10 bg-white px-3 py-1.5 text-[13px] font-medium text-[#1d1d1f] shadow-xs hover:bg-zinc-50 hover:border-[#0066cc]/40 hover:text-[#0066cc] transition-colors shrink-0 whitespace-nowrap"
+                  title="프로필 및 소셜 채널 수정"
+                >
+                  <UserPen className="size-3.5 text-[#0066cc]" />
+                  <span>프로필 수정</span>
+                </button>
+
+                {/* 빠른 수정 버튼 (큰 화면 전용 보조 도구) */}
                 <button
                   type="button"
                   onClick={() => setIsEditModalOpen(true)}
-                  className="apple-press-scale flex items-center gap-1.5 rounded-full border border-black/10 bg-white/90 px-3 py-1.5 text-[13px] font-medium text-[#1d1d1f] shadow-sm backdrop-blur-md hover:bg-white"
+                  className="hidden lg:flex apple-press-scale items-center gap-1.5 rounded-full border border-black/10 bg-white/90 px-3 py-1.5 text-[13px] font-medium text-zinc-600 shadow-xs backdrop-blur-md hover:bg-white hover:text-zinc-900 shrink-0 whitespace-nowrap"
                   title="프로필 및 링크 빠른 편집"
                 >
-                  <Edit3 className="size-3.5 text-[#0066cc]" />
-                  <span className="hidden md:inline">빠른 편집</span>
+                  <Edit3 className="size-3.5 text-zinc-500" />
+                  <span>빠른 편집</span>
                 </button>
 
                 {/* 공유하기 버튼 */}
                 <button
                   type="button"
                   onClick={handleShare}
-                  className="apple-press-scale flex size-8 items-center justify-center rounded-full border border-black/10 bg-white/90 text-[#1d1d1f] shadow-sm backdrop-blur-md hover:bg-white"
+                  className="apple-press-scale flex size-8 items-center justify-center rounded-full border border-black/10 bg-white text-[#1d1d1f] shadow-xs hover:bg-zinc-50 shrink-0"
                   title="프로필 링크 공유"
                 >
                   <Share2 className="size-3.5" />
@@ -366,25 +436,28 @@ export default function MyLinkPage() {
                 <button
                   type="button"
                   onClick={handleResetData}
-                  className="apple-press-scale flex size-8 items-center justify-center rounded-full border border-black/10 bg-white/90 text-zinc-500 shadow-sm backdrop-blur-md hover:bg-white hover:text-red-500"
+                  className="apple-press-scale flex size-8 items-center justify-center rounded-full border border-black/10 bg-white text-zinc-400 shadow-xs hover:bg-zinc-50 hover:text-red-500 shrink-0"
                   title="샘플 데이터로 초기화"
                 >
                   <RotateCcw className="size-3.5" />
                 </button>
 
+                {/* 구분선 */}
+                <div className="h-4 w-px bg-zinc-200 shrink-0 mx-0.5" />
+
                 {/* 유저 아바타 및 로그아웃 버튼 */}
-                <div className="flex items-center gap-2 pl-2 border-l border-zinc-200">
+                <div className="flex items-center gap-2 shrink-0">
                   {user.photoURL ? (
                     <Image
                       src={user.photoURL}
                       alt={user.displayName || "User"}
                       width={32}
                       height={32}
-                      className="size-8 rounded-full border border-black/10 shadow-sm object-cover"
+                      className="size-8 rounded-full border border-black/10 shadow-xs object-cover shrink-0"
                       unoptimized
                     />
                   ) : (
-                    <div className="size-8 rounded-full bg-zinc-200 flex items-center justify-center text-xs font-bold text-zinc-700">
+                    <div className="size-8 rounded-full bg-zinc-200 flex items-center justify-center text-xs font-bold text-zinc-700 shrink-0">
                       {user.displayName?.[0] || "U"}
                     </div>
                   )}
@@ -392,7 +465,7 @@ export default function MyLinkPage() {
                   <button
                     type="button"
                     onClick={handleSignOut}
-                    className="apple-press-scale flex items-center gap-1 rounded-full border border-zinc-200 bg-zinc-100 hover:bg-zinc-200/80 px-2.5 py-1.5 text-[12px] font-medium text-zinc-700 transition-colors"
+                    className="apple-press-scale flex items-center gap-1 rounded-full border border-zinc-200 bg-zinc-100 hover:bg-zinc-200/80 px-2.5 py-1.5 text-[12px] font-medium text-zinc-700 transition-colors shrink-0 whitespace-nowrap"
                     title="로그아웃"
                   >
                     <LogOut className="size-3.5 text-zinc-500" />
@@ -405,7 +478,7 @@ export default function MyLinkPage() {
               <button
                 type="button"
                 onClick={handleGoogleLogin}
-                className="apple-press-scale flex items-center gap-2 rounded-full bg-[#1d1d1f] hover:bg-black px-4 py-2 text-[13px] font-semibold text-white shadow-sm transition-all"
+                className="apple-press-scale flex items-center gap-2 rounded-full bg-[#1d1d1f] hover:bg-black px-4 py-2 text-[13px] font-semibold text-white shadow-sm transition-all shrink-0 whitespace-nowrap"
               >
                 <LogIn className="size-4 text-white" />
                 <span>Google 로그인</span>
@@ -478,7 +551,11 @@ export default function MyLinkPage() {
               className={`w-full max-w-[480px] rounded-[28px] sm:rounded-[36px] border p-6 sm:p-8 transition-all duration-300 ${theme.cardBgClass} ${theme.cardBorderClass}`}
             >
               {/* 프로필 헤더 (아바타, 이름, 인증 뱃지, 바이오) */}
-              <ProfileHeader profile={data.profile} theme={theme} />
+              <ProfileHeader
+                profile={data.profile}
+                theme={theme}
+                onEditProfile={() => setIsEditProfileDialogOpen(true)}
+              />
 
               {/* 소셜 아이콘 바 */}
               <div className="mt-5 mb-7">
@@ -571,6 +648,15 @@ export default function MyLinkPage() {
       {/* 다이얼로그 및 모달 컴포넌트들 (로그인 상태일 때만 활성화) */}
       {user && data && (
         <>
+          <EditProfileDialog
+            isOpen={isEditProfileDialogOpen}
+            onOpenChange={setIsEditProfileDialogOpen}
+            profile={data.profile}
+            socialLinks={data.socialLinks}
+            onSaveProfile={handleSaveProfile}
+            userPhotoUrl={user.photoURL}
+          />
+
           <AddLinkDialog
             isOpen={isAddLinkDialogOpen}
             onOpenChange={setIsAddLinkDialogOpen}

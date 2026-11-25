@@ -113,6 +113,24 @@ export function EditLinkDialog({
   const watchedIcon = watchedValues.icon || "Globe";
   const watchedIsActive = watchedValues.isActive ?? true;
 
+  // 변경 사항 발생 여부 판별
+  const hasChanges = useMemo(() => {
+    if (!link) return false;
+    let finalUrl = watchedUrl.trim();
+    if (finalUrl && !/^https?:\/\//i.test(finalUrl) && !finalUrl.startsWith("mailto:")) {
+      finalUrl = `https://${finalUrl}`;
+    }
+    const origUrl = link.url.trim();
+
+    return (
+      link.title.trim() !== watchedTitle.trim() ||
+      origUrl !== finalUrl ||
+      (link.description || "").trim() !== watchedDesc.trim() ||
+      (link.icon || "Globe") !== watchedIcon ||
+      link.isActive !== watchedIsActive
+    );
+  }, [link, watchedTitle, watchedUrl, watchedDesc, watchedIcon, watchedIsActive]);
+
   const handleClose = () => {
     setSubmitError(null);
     onOpenChange(false);
@@ -121,6 +139,12 @@ export function EditLinkDialog({
   const onSubmit = async (data: EditLinkFormData) => {
     if (!link) return;
     setSubmitError(null);
+
+    // 변경된 사항이 없으면 업데이트하지 않고 다이얼로그 닫기
+    if (!hasChanges) {
+      handleClose();
+      return;
+    }
 
     let finalUrl = data.url.trim();
     if (!/^https?:\/\//i.test(finalUrl) && !finalUrl.startsWith("mailto:")) {
@@ -398,8 +422,9 @@ export function EditLinkDialog({
             </button>
             <button
               type="submit"
-              disabled={isSubmitting}
-              className="apple-press-scale flex items-center gap-1.5 rounded-full bg-amber-500 px-5 py-2 text-[13px] font-semibold text-white shadow-sm hover:bg-amber-600 transition-colors disabled:opacity-50"
+              disabled={!hasChanges || isSubmitting}
+              className="apple-press-scale flex items-center gap-1.5 rounded-full bg-amber-500 px-5 py-2 text-[13px] font-semibold text-white shadow-sm hover:bg-amber-600 transition-colors disabled:opacity-40 disabled:hover:bg-amber-500 disabled:cursor-not-allowed"
+              title={!hasChanges ? "변경된 사항이 없습니다" : "변경사항 저장하기"}
             >
               {isSubmitting ? (
                 <>
@@ -409,7 +434,7 @@ export function EditLinkDialog({
               ) : (
                 <>
                   <Save className="size-3.5 stroke-[2.5]" />
-                  <span>변경사항 저장하기</span>
+                  <span>{hasChanges ? "변경사항 저장하기" : "변경사항 없음"}</span>
                 </>
               )}
             </button>

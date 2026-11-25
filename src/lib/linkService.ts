@@ -1,5 +1,5 @@
 import { MOCK_LINKS, MOCK_PROFILE_DATA } from "@/data/mockData";
-import { LinkItem, MyLinkProfileData, UserProfile } from "@/types/link";
+import { LinkItem, MyLinkProfileData, UserProfile, SocialLink } from "@/types/link";
 import { db } from "@/lib/firebase";
 import {
   collection,
@@ -110,7 +110,7 @@ export async function getUserProfileFromFirestore(userId: string): Promise<UserP
     if (userDocSnap.exists()) {
       const data = userDocSnap.data();
       return {
-        handle: data.handle || `@${userId.slice(0, 8)}`,
+        handle: (data.handle || userId.slice(0, 8)).replace(/^@/, ""),
         displayName: data.displayName || data.name || "사용자",
         bio: data.bio || "",
         avatarUrl: data.avatarUrl || data.photoURL || "",
@@ -130,7 +130,8 @@ export async function getUserProfileFromFirestore(userId: string): Promise<UserP
 export async function saveUserProfileToFirestore(
   userId: string,
   profile: Partial<UserProfile>,
-  authUserData?: { email?: string | null; displayName?: string | null; photoURL?: string | null }
+  authUserData?: { email?: string | null; displayName?: string | null; photoURL?: string | null },
+  socialLinks?: SocialLink[]
 ): Promise<void> {
   try {
     const userDoc = getUserDocRef(userId);
@@ -138,11 +139,15 @@ export async function saveUserProfileToFirestore(
       updatedAt: serverTimestamp(),
     };
 
-    if (profile.displayName !== undefined) cleanData.displayName = profile.displayName;
-    if (profile.handle !== undefined) cleanData.handle = profile.handle;
-    if (profile.bio !== undefined) cleanData.bio = profile.bio;
-    if (profile.avatarUrl !== undefined) cleanData.avatarUrl = profile.avatarUrl;
+    if (profile.displayName !== undefined) cleanData.displayName = profile.displayName.trim();
+    if (profile.handle !== undefined) cleanData.handle = profile.handle.replace(/^@/, "").trim();
+    if (profile.bio !== undefined) cleanData.bio = profile.bio.trim();
+    if (profile.avatarUrl !== undefined) cleanData.avatarUrl = profile.avatarUrl.trim();
     if (profile.themeId !== undefined) cleanData.themeId = profile.themeId;
+
+    if (socialLinks !== undefined) {
+      cleanData.socialLinks = socialLinks;
+    }
 
     if (authUserData) {
       if (authUserData.email) cleanData.email = authUserData.email;
@@ -154,6 +159,7 @@ export async function saveUserProfileToFirestore(
     await setDoc(userDoc, cleanData, { merge: true });
   } catch (error) {
     console.error(`users/${userId} 프로필 정보 저장 실패:`, error);
+    throw error;
   }
 }
 
@@ -327,12 +333,20 @@ export async function getMyLinkData(userId: string = "anonymous"): Promise<MyLin
 
   // 1. Firestore 연동: users/{userId} 에서 유저 정보 확인
   try {
-    const firestoreProfile = await getUserProfileFromFirestore(userId);
-    if (firestoreProfile) {
+    const userDocSnap = await getDoc(getUserDocRef(userId));
+    if (userDocSnap.exists()) {
+      const data = userDocSnap.data();
       profileData.profile = {
         ...profileData.profile,
-        ...firestoreProfile,
+        handle: (data.handle || profileData.profile.handle || userId.slice(0, 8)).replace(/^@/, ""),
+        displayName: data.displayName || data.name || profileData.profile.displayName,
+        bio: data.bio !== undefined ? data.bio : profileData.profile.bio,
+        avatarUrl: data.avatarUrl || data.photoURL || profileData.profile.avatarUrl,
+        themeId: data.themeId || profileData.profile.themeId,
       };
+      if (data.socialLinks && Array.isArray(data.socialLinks) && data.socialLinks.length > 0) {
+        profileData.socialLinks = data.socialLinks;
+      }
     }
   } catch (err) {
     console.warn(`users/${userId} 프로필 불러오기 실패 (기본값 유지):`, err);
@@ -367,7 +381,7 @@ export function saveMyLinkData(data: MyLinkProfileData, userId: string = "anonym
 
     // Firestore users/{userId} 에도 비동기적으로 프로필 동기화
     if (userId !== "anonymous") {
-      saveUserProfileToFirestore(userId, data.profile).catch((err) =>
+      saveUserProfileToFirestore(userId, data.profile, undefined, data.socialLinks).catch((err) =>
         console.warn("Firestore 프로필 동기화 오류 (비동기):", err)
       );
     }
@@ -376,6 +390,45 @@ export function saveMyLinkData(data: MyLinkProfileData, userId: string = "anonym
   } catch (error) {
     console.error("Failed to save data to localStorage:", error);
     return false;
+  }
+}
+
+/**
+ * 유저 프로필 및 소셜 링크 정보를 Firestore와 로컬스토리지에 저장/동기화합니다.
+ */
+export async function updateProfile(
+  userId: string,
+  updatedProfile: UserProfile,
+  updatedSocialLinks?: SocialLink[]
+): Promise<void> {
+  const sanitizedProfile: UserProfile = {
+    ...updatedProfile,
+    handle: updatedProfile.handle.replace(/^@/, "").trim(),
+    displayName: updatedProfile.displayName.trim(),
+    bio: updatedProfile.bio.trim(),
+    avatarUrl: updatedProfile.avatarUrl.trim(),
+  };
+
+  // 1. Firestore users/{userId} 문서 업데이트
+  await saveUserProfileToFirestore(userId, sanitizedProfile, undefined, updatedSocialLinks);
+
+  // 2. 로컬스토리지 캐시 동기화
+  if (typeof window !== "undefined") {
+    try {
+      const storageKey = `${LOCAL_STORAGE_KEY}_${userId}`;
+      const rawData = localStorage.getItem(storageKey);
+      if (rawData) {
+        const parsed: MyLinkProfileData = JSON.parse(rawData);
+        const nextData: MyLinkProfileData = {
+          ...parsed,
+          profile: sanitizedProfile,
+          socialLinks: updatedSocialLinks ?? parsed.socialLinks,
+        };
+        localStorage.setItem(storageKey, JSON.stringify(nextData));
+      }
+    } catch (e) {
+      console.warn("로컬스토리지 프로필 캐시 동기화 실패:", e);
+    }
   }
 }
 
