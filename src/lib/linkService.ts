@@ -13,9 +13,111 @@ import {
   updateDoc,
   getDoc,
   setDoc,
+  where,
+  limit,
 } from "firebase/firestore";
 
 export const LOCAL_STORAGE_KEY = "mylink_profile_data";
+
+export interface UserProfileWithId {
+  userId: string;
+  profile: UserProfile;
+  socialLinks: SocialLink[];
+}
+
+/**
+ * displayName (또는 handle/username)으로 Firestore users 컬렉션에서 유저 정보를 조회합니다.
+ */
+export async function getUserByDisplayName(rawDisplayName: string): Promise<UserProfileWithId | null> {
+  const cleanName = decodeURIComponent(rawDisplayName).trim();
+  if (!cleanName) return null;
+
+  const usersRef = collection(db, "users");
+
+  // 1. Firestore users 컬렉션에서 displayName 필드로 검색
+  try {
+    const qName = query(usersRef, where("displayName", "==", cleanName), limit(1));
+    const nameSnap = await getDocs(qName);
+    if (!nameSnap.empty) {
+      const docSnap = nameSnap.docs[0];
+      const data = docSnap.data();
+      const userId = docSnap.id;
+      return {
+        userId,
+        profile: {
+          handle: (data.handle || userId.slice(0, 8)).replace(/^@/, ""),
+          displayName: data.displayName || data.name || cleanName,
+          bio: data.bio || "",
+          avatarUrl: data.avatarUrl || data.photoURL || "",
+          themeId: data.themeId || "apple-modern",
+        },
+        socialLinks: Array.isArray(data.socialLinks) ? data.socialLinks : [],
+      };
+    }
+  } catch (err) {
+    console.warn("displayName으로 유저 검색 중 오류:", err);
+  }
+
+  // 2. handle (username) 필드로 검색 (@ 제거 후 및 원본)
+  try {
+    const strippedHandle = cleanName.replace(/^@/, "");
+    const qHandle = query(usersRef, where("handle", "==", strippedHandle), limit(1));
+    const handleSnap = await getDocs(qHandle);
+    if (!handleSnap.empty) {
+      const docSnap = handleSnap.docs[0];
+      const data = docSnap.data();
+      const userId = docSnap.id;
+      return {
+        userId,
+        profile: {
+          handle: (data.handle || strippedHandle).replace(/^@/, ""),
+          displayName: data.displayName || data.name || cleanName,
+          bio: data.bio || "",
+          avatarUrl: data.avatarUrl || data.photoURL || "",
+          themeId: data.themeId || "apple-modern",
+        },
+        socialLinks: Array.isArray(data.socialLinks) ? data.socialLinks : [],
+      };
+    }
+  } catch (err) {
+    console.warn("handle로 유저 검색 중 오류:", err);
+  }
+
+  // 3. Document ID (userId/uid) 자체로 직접 조회
+  try {
+    const directDoc = await getDoc(doc(db, "users", cleanName));
+    if (directDoc.exists()) {
+      const data = directDoc.data();
+      const userId = directDoc.id;
+      return {
+        userId,
+        profile: {
+          handle: (data.handle || userId.slice(0, 8)).replace(/^@/, ""),
+          displayName: data.displayName || data.name || cleanName,
+          bio: data.bio || "",
+          avatarUrl: data.avatarUrl || data.photoURL || "",
+          themeId: data.themeId || "apple-modern",
+        },
+        socialLinks: Array.isArray(data.socialLinks) ? data.socialLinks : [],
+      };
+    }
+  } catch (err) {
+    console.warn("userId로 직접 유저 검색 중 오류:", err);
+  }
+
+  // 4. 로컬/목업 기본 유저와 일치하는지 확인 (개발 및 기본 시연 지원)
+  const mockName = MOCK_PROFILE_DATA.profile.displayName.trim();
+  const mockHandle = MOCK_PROFILE_DATA.profile.handle.replace(/^@/, "").trim();
+  if (cleanName === mockName || cleanName === mockHandle || cleanName.replace(/^@/, "") === mockHandle) {
+    return {
+      userId: "anonymous",
+      profile: MOCK_PROFILE_DATA.profile,
+      socialLinks: MOCK_PROFILE_DATA.socialLinks,
+    };
+  }
+
+  return null;
+}
 
 /**
  * 특정 유저의 Firestore 문서 경로 반환: users/{userId}
@@ -139,7 +241,17 @@ export async function saveUserProfileToFirestore(
       updatedAt: serverTimestamp(),
     };
 
-    if (profile.displayName !== undefined) cleanData.displayName = profile.displayName.trim();
+    // displayName은 최초 생성 시에만 설정되고 이후 수정 불가 (중복/고유성 보호)
+    const existingSnap = await getDoc(userDoc);
+    const existingData = existingSnap.exists() ? existingSnap.data() : null;
+    if (!existingData || !existingData.displayName) {
+      if (profile.displayName !== undefined && profile.displayName.trim() !== "") {
+        cleanData.displayName = profile.displayName.trim();
+      } else if (authUserData?.displayName) {
+        cleanData.displayName = authUserData.displayName;
+      }
+    }
+
     if (profile.handle !== undefined) cleanData.handle = profile.handle.replace(/^@/, "").trim();
     if (profile.bio !== undefined) cleanData.bio = profile.bio.trim();
     if (profile.avatarUrl !== undefined) cleanData.avatarUrl = profile.avatarUrl.trim();
@@ -151,7 +263,6 @@ export async function saveUserProfileToFirestore(
 
     if (authUserData) {
       if (authUserData.email) cleanData.email = authUserData.email;
-      if (authUserData.displayName && !profile.displayName) cleanData.displayName = authUserData.displayName;
       if (authUserData.photoURL && !profile.avatarUrl) cleanData.avatarUrl = authUserData.photoURL;
       cleanData.uid = userId;
     }
@@ -252,6 +363,9 @@ export async function getLinksFromFirestore(userId: string = "anonymous"): Promi
     }
 
     if (snapshot.empty) {
+      if (userId === "anonymous") {
+        return sortLinksByLatest(MOCK_LINKS);
+      }
       return [];
     }
 

@@ -1,23 +1,21 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 import Image from "next/image";
-import { MyLinkProfileData, LinkItem, UserProfile, SocialLink } from "@/types/link";
+import Link from "next/link";
+import { LinkItem, UserProfile, SocialLink, MyLinkProfileData } from "@/types/link";
 import { THEMES, getTheme, ThemeConfig } from "@/types/theme";
+import { getUserLinksPath, getUserDocPath } from "@/lib/linkService";
 import {
-  getMyLinkData,
-  saveMyLinkData,
-  resetToMockData,
-  addLinkToFirestore,
-  getLinksFromFirestore,
-  sortLinksByLatest,
-  updateLinkInFirestore,
-  deleteLinkFromFirestore,
-  getUserLinksPath,
-  getUserDocPath,
-  saveUserProfileToFirestore,
-  updateProfile,
-} from "@/lib/linkService";
+  useMyLinkQuery,
+  useAddLinkMutation,
+  useEditLinkMutation,
+  useDeleteLinkMutation,
+  useUpdateProfileMutation,
+  useUpdateThemeMutation,
+  useResetDataMutation,
+  useQuickEditMutation,
+} from "@/hooks/useMyLinkQuery";
 import { ProfileHeader } from "@/components/ProfileHeader";
 import { SocialIconsBar } from "@/components/SocialIconsBar";
 import { LinkCard } from "@/components/LinkCard";
@@ -27,6 +25,7 @@ import { AddLinkDialog } from "@/components/AddLinkDialog";
 import { EditLinkDialog } from "@/components/EditLinkDialog";
 import { DeleteLinkModal } from "@/components/DeleteLinkModal";
 import { EditProfileDialog } from "@/components/EditProfileDialog";
+import { ProfileDropdown } from "@/components/ProfileDropdown";
 import { useAuth } from "@/context/AuthContext";
 import {
   RotateCcw,
@@ -40,25 +39,36 @@ import {
   Lock,
   Sparkles,
   UserPen,
+  ExternalLink,
 } from "lucide-react";
 
 export default function MyLinkPage() {
   const { user, loading: authLoading, signInWithGoogle, signOut } = useAuth();
 
-  const [data, setData] = useState<MyLinkProfileData | null>(null);
-  const [currentThemeId, setCurrentThemeId] = useState<string>("apple-modern");
+  // 현재 사용자 UID (로그인 시 user.uid, 미로그인 시 null)
+  const currentUid = user ? user.uid : null;
+
+  // TanStack Query로 유저 프로필 및 링크 데이터 조회
+  const { data, isLoading: isDataLoading } = useMyLinkQuery(currentUid, user);
+
+  // TanStack Query 낙관적 업데이트 뮤테이션 훅들
+  const addLinkMutation = useAddLinkMutation(currentUid);
+  const editLinkMutation = useEditLinkMutation(currentUid);
+  const deleteLinkMutation = useDeleteLinkMutation(currentUid);
+  const updateProfileMutation = useUpdateProfileMutation(currentUid);
+  const updateThemeMutation = useUpdateThemeMutation(currentUid);
+  const resetDataMutation = useResetDataMutation(currentUid);
+  const quickEditMutation = useQuickEditMutation(currentUid);
+
+  // 모달 제어 상태
   const [isEditProfileDialogOpen, setIsEditProfileDialogOpen] = useState<boolean>(false);
   const [isEditModalOpen, setIsEditModalOpen] = useState<boolean>(false);
   const [isAddLinkDialogOpen, setIsAddLinkDialogOpen] = useState<boolean>(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
-  const [isDataLoading, setIsDataLoading] = useState<boolean>(true);
 
-  // 링크 수정/삭제용 state
+  // 링크 수정/삭제용 대상 state
   const [editingLink, setEditingLink] = useState<LinkItem | null>(null);
   const [deletingLink, setDeletingLink] = useState<LinkItem | null>(null);
-
-  // 현재 사용자 UID (로그인 시 user.uid, 미로그인 시 null)
-  const currentUid = user ? user.uid : null;
 
   // 토스트 메시지 유틸리티
   const showToast = (msg: string) => {
@@ -68,72 +78,20 @@ export default function MyLinkPage() {
     }, 2500);
   };
 
-  // 로그인 상태 또는 사용자 UID 변경 시 데이터 로드
-  useEffect(() => {
-    let isMounted = true;
-
-    async function loadUserData() {
-      if (authLoading) return;
-
-      setIsDataLoading(true);
-      if (currentUid) {
-        // 로그인 상태: users/{user.uid}/links 로드
-        const loaded = await getMyLinkData(currentUid);
-        if (!isMounted) return;
-
-        // 구글 프로필 정보로 초기 세팅 (이름, 사진 등)
-        const updatedProfile = {
-          ...loaded.profile,
-          displayName: loaded.profile.displayName || user?.displayName || "내 프로필",
-          avatarUrl: loaded.profile.avatarUrl || user?.photoURL || "",
-        };
-
-        // Firestore users/{uid} 에 기본 유저 정보 동기화
-        await saveUserProfileToFirestore(currentUid, updatedProfile, {
-          email: user?.email,
-          displayName: user?.displayName,
-          photoURL: user?.photoURL,
-        });
-
-        const finalData = { ...loaded, profile: updatedProfile };
-        setData(finalData);
-        if (finalData.profile.themeId && THEMES[finalData.profile.themeId]) {
-          setCurrentThemeId(finalData.profile.themeId);
-        }
-      } else {
-        // 미로그인 상태
-        setData(null);
-      }
-      setIsDataLoading(false);
-    }
-
-    loadUserData();
-
-    return () => {
-      isMounted = false;
-    };
-  }, [user, currentUid, authLoading]);
-
+  const currentThemeId =
+    data?.profile?.themeId && THEMES[data.profile.themeId]
+      ? data.profile.themeId
+      : "apple-modern";
   const theme: ThemeConfig = getTheme(currentThemeId);
 
-  // 테마 변경 핸들러
+  // 테마 변경 핸들러 (낙관적 캐시 반영)
   const handleSelectTheme = (themeId: string) => {
-    setCurrentThemeId(themeId);
-    if (data && currentUid) {
-      const updated = {
-        ...data,
-        profile: {
-          ...data.profile,
-          themeId,
-        },
-      };
-      setData(updated);
-      saveMyLinkData(updated, currentUid);
-      showToast(`'${THEMES[themeId]?.name || themeId}' 테마가 적용되었습니다.`);
-    }
+    if (!currentUid) return;
+    updateThemeMutation.mutate(themeId);
+    showToast(`'${THEMES[themeId]?.name || themeId}' 테마가 적용되었습니다.`);
   };
 
-  // 신규 링크 추가 핸들러 (Firestore: users/{user.uid}/links)
+  // 신규 링크 추가 핸들러 (낙관적 UI 즉시 반영)
   const handleAddNewLink = async (newLinkData: Omit<LinkItem, "id">) => {
     if (!currentUid) {
       showToast("로그인 후 링크를 추가할 수 있습니다.");
@@ -141,27 +99,8 @@ export default function MyLinkPage() {
     }
 
     try {
-      // 1. Firestore users/{user.uid}/links 컬렉션에 새 문서 추가
-      const savedLink = await addLinkToFirestore(newLinkData, currentUid);
-
-      // 2. 링크 추가 완료 후 Firestore에서 최신 링크 목록 1회 재조회하여 목록 갱신
-      try {
-        const freshLinks = await getLinksFromFirestore(currentUid);
-        if (freshLinks.length > 0) {
-          setData((prev) => (prev ? { ...prev, links: freshLinks } : prev));
-        } else if (data) {
-          const updatedLinks = sortLinksByLatest([savedLink, ...(data.links || [])]);
-          setData((prev) => (prev ? { ...prev, links: updatedLinks } : prev));
-        }
-      } catch (err) {
-        console.warn("최신 링크 목록 재조회 실패, 로컬 상태로 반영:", err);
-        if (data) {
-          const updatedLinks = sortLinksByLatest([savedLink, ...(data.links || [])]);
-          setData((prev) => (prev ? { ...prev, links: updatedLinks } : prev));
-        }
-      }
-
-      showToast(`'${savedLink.title}' 링크가 성공적으로 추가되었습니다.`);
+      await addLinkMutation.mutateAsync(newLinkData);
+      showToast(`'${newLinkData.title}' 링크가 성공적으로 추가되었습니다.`);
     } catch (error) {
       console.error("Firestore 링크 저장 실패:", error);
       showToast("링크 저장에 실패했습니다. Firebase 설정을 확인해주세요.");
@@ -169,7 +108,7 @@ export default function MyLinkPage() {
     }
   };
 
-  // 프로필 수정 핸들러 (Firestore: users/{uid} 문서 업데이트 및 로컬스토리지 동기화)
+  // 프로필 수정 핸들러 (낙관적 캐시 반영 및 동일 데이터 방어)
   const handleSaveProfile = async (
     updatedProfile: UserProfile,
     updatedSocialLinks?: SocialLink[]
@@ -201,15 +140,7 @@ export default function MyLinkPage() {
     }
 
     try {
-      await updateProfile(currentUid, updatedProfile, updatedSocialLinks);
-      setData((prev) => {
-        if (!prev) return prev;
-        return {
-          ...prev,
-          profile: updatedProfile,
-          socialLinks: updatedSocialLinks ?? prev.socialLinks,
-        };
-      });
+      await updateProfileMutation.mutateAsync({ updatedProfile, updatedSocialLinks });
       showToast("프로필 정보가 성공적으로 수정되었습니다.");
     } catch (error) {
       console.error("Firestore 프로필 수정 실패:", error);
@@ -219,19 +150,17 @@ export default function MyLinkPage() {
   };
 
   // 빠른 수정 저장 핸들러
-  const handleSaveQuickEdit = (newData: MyLinkProfileData) => {
+  const handleSaveQuickEdit = async (newData: MyLinkProfileData) => {
     if (!currentUid || !data) return;
     if (JSON.stringify(data) === JSON.stringify(newData)) {
       showToast("변경된 사항이 없습니다.");
       return;
     }
-    setData(newData);
-    setCurrentThemeId(newData.profile.themeId);
-    saveMyLinkData(newData, currentUid);
+    await quickEditMutation.mutateAsync(newData);
     showToast("프로필 및 링크 정보가 저장되었습니다.");
   };
 
-  // 링크 수정 핸들러 (Firestore: users/{user.uid}/links/{id} 업데이트)
+  // 링크 수정 핸들러 (낙관적 UI 즉시 반영)
   const handleEditLink = async (id: string, updates: Partial<Omit<LinkItem, "id">>) => {
     if (!currentUid) return;
     const targetLink = data?.links.find((l) => l.id === id);
@@ -248,21 +177,10 @@ export default function MyLinkPage() {
         return;
       }
     }
+
     try {
-      await Promise.all([
-        updateLinkInFirestore(id, updates, currentUid),
-        new Promise((resolve) => setTimeout(resolve, 800)),
-      ]);
-
-      setData((prev) => {
-        if (!prev) return prev;
-        const updatedLinks = prev.links.map((l) =>
-          l.id === id ? { ...l, ...updates } : l
-        );
-        return { ...prev, links: updatedLinks };
-      });
-
-      showToast(`'${updates.title ?? "링크"}' 정보가 수정되었습니다.`);
+      await editLinkMutation.mutateAsync({ id, updates });
+      showToast(`'${updates.title ?? targetLink?.title ?? "링크"}' 정보가 수정되었습니다.`);
     } catch (error) {
       console.error("Firestore 링크 수정 실패:", error);
       showToast("링크 수정에 실패했습니다. Firebase 설정을 확인해주세요.");
@@ -270,21 +188,12 @@ export default function MyLinkPage() {
     }
   };
 
-  // 링크 삭제 핸들러 (Firestore: users/{user.uid}/links/{id} 삭제)
+  // 링크 삭제 핸들러 (낙관적 UI 즉시 제거)
   const handleDeleteLink = async (id: string) => {
     if (!currentUid) return;
     const targetLink = data?.links.find((l) => l.id === id);
     try {
-      await Promise.all([
-        deleteLinkFromFirestore(id, currentUid),
-        new Promise((resolve) => setTimeout(resolve, 800)),
-      ]);
-
-      setData((prev) => {
-        if (!prev) return prev;
-        return { ...prev, links: prev.links.filter((l) => l.id !== id) };
-      });
-
+      await deleteLinkMutation.mutateAsync(id);
       showToast(`'${targetLink?.title ?? "링크"}' 링크가 삭제되었습니다.`);
     } catch (error) {
       console.error("Firestore 링크 삭제 실패:", error);
@@ -294,16 +203,10 @@ export default function MyLinkPage() {
   };
 
   // 샘플 데이터 원클릭 리셋 핸들러
-  const handleResetData = () => {
+  const handleResetData = async () => {
     if (!currentUid) return;
-    if (
-      window.confirm(
-        "초기 시연용 기본 더미 데이터로 리셋하시겠습니까?"
-      )
-    ) {
-      const resetData = resetToMockData(currentUid);
-      setData(resetData);
-      setCurrentThemeId(resetData.profile.themeId);
+    if (window.confirm("초기 시연용 기본 더미 데이터로 리셋하시겠습니까?")) {
+      await resetDataMutation.mutateAsync();
       showToast("기본 데이터로 복원되었습니다.");
     }
   };
@@ -389,6 +292,16 @@ export default function MyLinkPage() {
                   />
                 </div>
 
+                {/* 내 개인 페이지 바로가기 버튼 */}
+                <Link
+                  href={`/${encodeURIComponent(data?.profile?.displayName || user.displayName || "user")}`}
+                  className="apple-press-scale flex items-center gap-1.5 rounded-full border border-blue-200 bg-blue-50/80 px-3.5 py-1.5 text-[13px] font-semibold text-[#0066cc] shadow-xs hover:bg-blue-100 hover:border-blue-300 transition-colors shrink-0 whitespace-nowrap"
+                  title="내 개인 페이지 바로가기"
+                >
+                  <ExternalLink className="size-3.5 stroke-[2.2]" />
+                  <span>내 페이지</span>
+                </Link>
+
                 {/* 새 링크 추가 다이얼로그 버튼 */}
                 <button
                   type="button"
@@ -445,33 +358,13 @@ export default function MyLinkPage() {
                 {/* 구분선 */}
                 <div className="h-4 w-px bg-zinc-200 shrink-0 mx-0.5" />
 
-                {/* 유저 아바타 및 로그아웃 버튼 */}
-                <div className="flex items-center gap-2 shrink-0">
-                  {user.photoURL ? (
-                    <Image
-                      src={user.photoURL}
-                      alt={user.displayName || "User"}
-                      width={32}
-                      height={32}
-                      className="size-8 rounded-full border border-black/10 shadow-xs object-cover shrink-0"
-                      unoptimized
-                    />
-                  ) : (
-                    <div className="size-8 rounded-full bg-zinc-200 flex items-center justify-center text-xs font-bold text-zinc-700 shrink-0">
-                      {user.displayName?.[0] || "U"}
-                    </div>
-                  )}
-
-                  <button
-                    type="button"
-                    onClick={handleSignOut}
-                    className="apple-press-scale flex items-center gap-1 rounded-full border border-zinc-200 bg-zinc-100 hover:bg-zinc-200/80 px-2.5 py-1.5 text-[12px] font-medium text-zinc-700 transition-colors shrink-0 whitespace-nowrap"
-                    title="로그아웃"
-                  >
-                    <LogOut className="size-3.5 text-zinc-500" />
-                    <span className="hidden sm:inline">로그아웃</span>
-                  </button>
-                </div>
+                {/* 프로필 드롭다운 메뉴 (개인별 페이지 이동, 링크 복사, 프로필 수정, 로그아웃) */}
+                <ProfileDropdown
+                  user={user}
+                  profile={data?.profile}
+                  onSignOut={handleSignOut}
+                  onOpenEditProfile={() => setIsEditProfileDialogOpen(true)}
+                />
               </>
             ) : (
               /* 미로그인 상태 시 구글 로그인 버튼 */
@@ -550,11 +443,13 @@ export default function MyLinkPage() {
             <div
               className={`w-full max-w-[480px] rounded-[28px] sm:rounded-[36px] border p-6 sm:p-8 transition-all duration-300 ${theme.cardBgClass} ${theme.cardBorderClass}`}
             >
-              {/* 프로필 헤더 (아바타, 이름, 인증 뱃지, 바이오) */}
+              {/* 프로필 헤더 (아바타, 이름, 인증 뱃지, 바이오 즉시 인라인 수정 지원) */}
               <ProfileHeader
                 profile={data.profile}
                 theme={theme}
-                onEditProfile={() => setIsEditProfileDialogOpen(true)}
+                onUpdateProfile={(updated) => handleSaveProfile(updated, data.socialLinks)}
+                userPhotoUrl={user?.photoURL}
+                editable={!!user}
               />
 
               {/* 소셜 아이콘 바 */}

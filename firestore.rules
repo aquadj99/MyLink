@@ -1,0 +1,87 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // --- 공통 헬퍼 함수 ---
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // --- 1. 유저 프로필 문서 (/users/{userId}) ---
+    match /users/{userId} {
+      // 읽기: 누구나 가능 (공개 프로필 조회 지원)
+      allow read: if true;
+
+      // 생성 (최초 가입 시 프로필 생성)
+      allow create: if isOwner(userId)
+                    && isValidProfileData(request.resource.data);
+
+      // 수정 (프로필 편집)
+      // * 핵심: displayName 및 uid 수정 원천 차단 (불변 필드 보장)
+      allow update: if isOwner(userId)
+                    && isValidProfileUpdate(request.resource.data, resource.data);
+
+      // 삭제: 계정 탈퇴 시 본인만 가능
+      allow delete: if isOwner(userId);
+
+
+      // --- 2. 링크 서브컬렉션 (/users/{userId}/links/{linkId}) ---
+      match /links/{linkId} {
+        // 읽기: 누구나 가능
+        allow read: if true;
+
+        // 링크 추가: 본인만 + 필수 필드 및 유효성 검증
+        allow create: if isOwner(userId)
+                      && isValidLinkData(request.resource.data);
+
+        // 링크 수정: 본인만
+        allow update: if isOwner(userId)
+                      && isValidLinkData(request.resource.data);
+
+        // 링크 삭제: 본인만 가능
+        allow delete: if isOwner(userId);
+      }
+
+      // --- 3. (선택사항) 프로필 서브컬렉션 (/users/{userId}/profile/{docId}) ---
+      match /profile/{docId} {
+        allow read: if true;
+        allow write: if isOwner(userId);
+      }
+    }
+
+    // --- 프로필 데이터 유효성 검증 함수 ---
+    function isValidProfileData(data) {
+      return (
+        (!('displayName' in data) || (data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 50)) &&
+        (!('handle' in data) || (data.handle is string && data.handle.size() >= 1 && data.handle.size() <= 30)) &&
+        (!('bio' in data) || (data.bio is string && data.bio.size() <= 300)) &&
+        (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 1000)) &&
+        (!('socialLinks' in data) || data.socialLinks is list)
+      );
+    }
+
+    function isValidProfileUpdate(newData, oldData) {
+      return (
+        isValidProfileData(newData) &&
+        // uid 수정 불가
+        (!('uid' in newData) || !('uid' in oldData) || newData.uid == oldData.uid) &&
+        // displayName 수정 불가: 변경 요청이 아예 없거나 기존 값과 일치해야 함
+        (!('displayName' in newData) || !('displayName' in oldData) || newData.displayName == oldData.displayName)
+      );
+    }
+
+    // --- 링크 데이터 유효성 검증 함수 ---
+    function isValidLinkData(data) {
+      return (
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 100 &&
+        data.url is string && (data.url.matches('^https?://.*')) &&
+        (!('isActive' in data) || data.isActive is bool)
+      );
+    }
+  }
+}

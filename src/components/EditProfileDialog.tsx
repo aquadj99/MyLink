@@ -24,6 +24,7 @@ import {
   CheckCircle2,
   Image as ImageIcon,
   Share2,
+  Lock,
 } from "lucide-react";
 
 interface EditProfileDialogProps {
@@ -176,25 +177,22 @@ export function EditProfileDialog({
     return map;
   }, [socialLinks]);
 
-  // 변경 사항 발생 여부 판별 (이름, 핸들, 소개글, 아바타, 소셜 링크 비교)
+  // 변경 사항 발생 여부 판별 (핸들, 소개글, 아바타, 소셜 링크 비교 - displayName은 수정 불가)
   const isProfileChanged = useMemo(() => {
-    const origName = (profile.displayName || "").trim();
     const origHandle = (profile.handle || "").replace(/^@/, "").trim();
     const origBio = (profile.bio || "").trim();
     const origAvatar = (profile.avatarUrl || "").trim();
 
-    const currName = watchedName.trim();
     const currHandle = watchedHandle.replace(/^@/, "").trim();
     const currBio = watchedBio.trim();
     const currAvatar = watchedAvatarUrl.trim();
 
     return (
-      origName !== currName ||
       origHandle !== currHandle ||
       origBio !== currBio ||
       origAvatar !== currAvatar
     );
-  }, [profile, watchedName, watchedHandle, watchedBio, watchedAvatarUrl]);
+  }, [profile, watchedHandle, watchedBio, watchedAvatarUrl]);
 
   const isSocialChanged = useMemo(() => {
     const platforms: SocialPlatform[] = [
@@ -258,10 +256,10 @@ export function EditProfileDialog({
         }
       });
 
-      // 2. 프로필 객체 생성
+      // 2. 프로필 객체 생성 (displayName은 기존 값 유지)
       const updatedProfile: UserProfile = {
         ...profile,
-        displayName: data.displayName.trim(),
+        displayName: profile.displayName,
         handle: data.handle.trim().replace(/^@/, ""),
         bio: data.bio?.trim() || "",
         avatarUrl: data.avatarUrl?.trim() || profile.avatarUrl || "",
@@ -456,26 +454,28 @@ export function EditProfileDialog({
                   )}
                 </div>
 
-                {/* 이름 (Display Name) */}
+                {/* 이름 (Display Name) - 수정 불가 (읽기 전용) */}
                 <div>
                   <div className="flex items-center justify-between mb-1.5">
-                    <label className="text-[13px] font-semibold text-[#1d1d1f]">
-                      이름 / 닉네임 <span className="text-red-500">*</span>
+                    <label className="text-[13px] font-semibold text-[#1d1d1f] flex items-center gap-1.5">
+                      이름 / 닉네임
+                      <span className="inline-flex items-center gap-1 text-[11px] font-normal text-zinc-500 bg-zinc-100 px-2 py-0.5 rounded-md">
+                        <Lock className="size-3 text-zinc-400" /> 변경 불가
+                      </span>
                     </label>
-                    <span className="text-[11px] text-zinc-400">
-                      {watchedName.length}/40
-                    </span>
                   </div>
-                  <input
-                    type="text"
-                    {...register("displayName")}
-                    placeholder="프로필에 표시될 이름이나 닉네임"
-                    maxLength={40}
-                    className="w-full rounded-xl border border-zinc-200 px-3.5 py-2.5 text-[14px] text-zinc-800 focus:border-[#0066cc] focus:ring-1 focus:ring-[#0066cc] outline-none transition-all placeholder:text-zinc-400"
-                  />
-                  {errors.displayName && (
-                    <p className="text-[12px] text-red-500 mt-1">{errors.displayName.message}</p>
-                  )}
+                  <div className="relative">
+                    <input
+                      type="text"
+                      value={profile.displayName || ""}
+                      readOnly
+                      disabled
+                      className="w-full rounded-xl border border-zinc-200 bg-zinc-100/80 px-3.5 py-2.5 text-[14px] text-zinc-500 cursor-not-allowed select-none outline-none"
+                    />
+                  </div>
+                  <p className="text-[11px] text-zinc-400 mt-1">
+                    이름(닉네임)은 고유 식별을 위해 가입 후 변경할 수 없습니다.
+                  </p>
                 </div>
 
                 {/* 사용자 핸들 (Handle) */}
